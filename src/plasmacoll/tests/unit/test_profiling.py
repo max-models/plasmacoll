@@ -6,9 +6,9 @@ The cross sections are synthetic, not physical data.
 from __future__ import annotations
 
 import cunumpy as xp
-from cunumpy.kernel_testing import fake_cupy_active
 import pytest
 import scope_profiler as sp
+from cunumpy.kernel_testing import fake_cupy_active
 
 from plasmacoll import CollisionProcess, ParticleArrays, ZeroDReactor
 from plasmacoll.tests.unit._helpers import M_E, beam, constant, operator
