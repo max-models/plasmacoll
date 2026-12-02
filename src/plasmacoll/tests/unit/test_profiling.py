@@ -8,6 +8,7 @@ from __future__ import annotations
 import cunumpy as xp
 import pytest
 import scope_profiler as sp
+from cunumpy.kernel_testing import fake_cupy_active
 
 from plasmacoll import CollisionProcess, ParticleArrays, ZeroDReactor
 from plasmacoll.tests.unit._helpers import M_E, beam, constant, operator
@@ -19,11 +20,9 @@ REACTOR_REGIONS = {
     "plasmacoll.collide_species",
     "plasmacoll.collide",
 }
-#: the compiled step of the common case on NumPy, the array operations on CuPy
+#: the compiled step of the common case, the array operations on the fake CuPy
 COLLIDE_REGION = (
-    "plasmacoll.collide_kernel"
-    if xp.get_backend() == "numpy"
-    else "plasmacoll.collide_process"
+    "plasmacoll.collide_process" if fake_cupy_active() else "plasmacoll.collide_kernel"
 )
 
 
