@@ -1083,70 +1083,72 @@ class MonteCarloCollisions:
             for batch in batches
         )
 
-    @sp.profile("plasmacoll.collide_kernel", tags=PROFILE_TAGS)
-    def _collide_kernel(
+    def _finish_kernel(
         self,
         species: str,
         plan: _KernelPlan,
         positions: Array,
-        velocities: Array,
         weights: Array,
-        candidates: Array,
-        nu_max: float,
+        counts: np.ndarray,
+        parents: Array,
+        electrons: Array,
+        ions: Array,
+        energy: np.ndarray,
+        num_products: int,
         created: dict[str, list[NewMarkers]],
         diagnostics: MCCDiagnostics,
         consumed: dict[str, list[NewMarkers]],
-        alive: Array | None = None,
     ) -> None:
-        """Collide the ``candidates`` with the compiled kernel (see `kernel_plan`)."""
-        from plasmacoll.kernels.mcc_collide import kernel
-
-        num = int(candidates.shape[0])
-        if xp.is_gpu(velocities):
-            self._collide_kernel_device(
-                species, plan, positions, velocities, weights, candidates, nu_max,
-                created, diagnostics, consumed, alive,
+        """The counters, the products and the energy change after the kernel ran."""
+        for index, name in enumerate(plan.names):
+            diagnostics.counts[name] = int(counts[index])
+        diagnostics.null_collisions = int(counts[plan.num_processes])
+        violations = int(counts[plan.num_processes + 1])
+        diagnostics.bound_violations = violations
+        if violations and not self._warned_bound:
+            warnings.warn(
+                f"{violations} {species} marker(s) exceeded the null-collision "
+                "frequency bound; collision rates are underestimated.",
+                RuntimeWarning,
+                stacklevel=3,
             )
+            self._warned_bound = True
+        diagnostics.energy_change = float(energy[0])
+        if num_products == 0:
             return
-        # one contiguous row per component: views where the caller stores the
-        # markers component-major (as picnic does), otherwise copies
-        rows = velocities.T
-        components = [rows[0], rows[1], rows[2]]
-        copied = [not row.flags.c_contiguous for row in components]
-        components = [
-            np.ascontiguousarray(row) if copy else row
-            for row, copy in zip(components, copied, strict=True)
-        ]
-        normals = self._rng.standard_normal((3 * plan.num_backgrounds, num))
-        uniforms = self._rng.random((6, num))
-        counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
-        parents = np.empty(num, dtype=np.int64)
-        electrons = np.empty((3, num))
-        ions = np.empty((3, num))
-        energy = np.zeros(1)
-        num_products = int(
-            kernel(
-                *components,
-                np.ascontiguousarray(weights, dtype=float),
-                np.ascontiguousarray(candidates, dtype=np.int64),
-                normals,
-                uniforms,
-                float(nu_max),
-                float(self._masses[species]),
-                *plan.arguments,
-                counts,
-                parents,
-                electrons,
-                ions,
-                energy,
+        ion_species, background = plan.ion_species, plan.ionization_background
+        if ion_species is None or background is None:  # only ionization makes products
+            raise RuntimeError("products without an ionization process")
+        parents = parents[:num_products]
+        product_positions = xp.array(positions[parents], copy=True)
+        product_weights = xp.array(weights[parents], copy=True)
+        ion_velocities = xp.ascontiguousarray(ions[:, :num_products].T)
+        batches = {
+            species: xp.ascontiguousarray(electrons[:, :num_products].T),
+            ion_species: ion_velocities,
+        }
+        for product, product_velocities in batches.items():
+            created.setdefault(product, []).append(
+                NewMarkers(
+                    product_positions
+                    if product == species
+                    else xp.array(product_positions, copy=True),
+                    product_velocities,
+                    product_weights
+                    if product == species
+                    else xp.array(product_weights, copy=True),
+                )
             )
-        )
-        for axis, copy in enumerate(copied):
-            if copy:
-                rows[axis] = components[axis]
-        self._finish_kernel(
-            species, plan, positions, weights, counts, parents, electrons, ions,
-            energy, num_products, created, diagnostics, consumed,
+            diagnostics.energy_change += _kinetic_energy(
+                self._masses[product], product_weights, product_velocities
+            )
+        # each ionization consumed one neutral of its background
+        consumed.setdefault(background, []).append(
+            NewMarkers(
+                xp.array(product_positions, copy=True),
+                xp.array(ion_velocities, copy=True),
+                xp.array(product_weights, copy=True),
+            )
         )
 
     def _collide_kernel_device(
@@ -1215,76 +1217,105 @@ class MonteCarloCollisions:
             electrons = electrons[:, :made][:, order]
             ions = ions[:, :made][:, order]
         self._finish_kernel(
-            species, plan, positions, weights, host_counts, parents, electrons, ions,
-            xp.to_numpy(energy), int(host_counts[-1]), created, diagnostics, consumed,
+            species,
+            plan,
+            positions,
+            weights,
+            host_counts,
+            parents,
+            electrons,
+            ions,
+            xp.to_numpy(energy),
+            int(host_counts[-1]),
+            created,
+            diagnostics,
+            consumed,
         )
 
-    def _finish_kernel(
+    @sp.profile("plasmacoll.collide_kernel", tags=PROFILE_TAGS)
+    def _collide_kernel(
         self,
         species: str,
         plan: _KernelPlan,
         positions: Array,
+        velocities: Array,
         weights: Array,
-        counts: np.ndarray,
-        parents: Array,
-        electrons: Array,
-        ions: Array,
-        energy: np.ndarray,
-        num_products: int,
+        candidates: Array,
+        nu_max: float,
         created: dict[str, list[NewMarkers]],
         diagnostics: MCCDiagnostics,
         consumed: dict[str, list[NewMarkers]],
+        alive: Array | None = None,
     ) -> None:
-        """The counters, the products and the energy change after the kernel ran."""
-        for index, name in enumerate(plan.names):
-            diagnostics.counts[name] = int(counts[index])
-        diagnostics.null_collisions = int(counts[plan.num_processes])
-        violations = int(counts[plan.num_processes + 1])
-        diagnostics.bound_violations = violations
-        if violations and not self._warned_bound:
-            warnings.warn(
-                f"{violations} {species} marker(s) exceeded the null-collision "
-                "frequency bound; collision rates are underestimated.",
-                RuntimeWarning,
-                stacklevel=3,
+        """Collide the ``candidates`` with the compiled kernel (see `kernel_plan`)."""
+        from plasmacoll.kernels.mcc_collide import kernel
+
+        num = int(candidates.shape[0])
+        if xp.is_gpu(velocities):
+            self._collide_kernel_device(
+                species,
+                plan,
+                positions,
+                velocities,
+                weights,
+                candidates,
+                nu_max,
+                created,
+                diagnostics,
+                consumed,
+                alive,
             )
-            self._warned_bound = True
-        diagnostics.energy_change = float(energy[0])
-        if num_products == 0:
             return
-        ion_species, background = plan.ion_species, plan.ionization_background
-        if ion_species is None or background is None:  # only ionization makes products
-            raise RuntimeError("products without an ionization process")
-        parents = parents[:num_products]
-        product_positions = xp.array(positions[parents], copy=True)
-        product_weights = xp.array(weights[parents], copy=True)
-        ion_velocities = xp.ascontiguousarray(ions[:, :num_products].T)
-        batches = {
-            species: xp.ascontiguousarray(electrons[:, :num_products].T),
-            ion_species: ion_velocities,
-        }
-        for product, product_velocities in batches.items():
-            created.setdefault(product, []).append(
-                NewMarkers(
-                    product_positions
-                    if product == species
-                    else xp.array(product_positions, copy=True),
-                    product_velocities,
-                    product_weights
-                    if product == species
-                    else xp.array(product_weights, copy=True),
-                )
+        # one contiguous row per component: views where the caller stores the
+        # markers component-major (as picnic does), otherwise copies
+        rows = velocities.T
+        components = [rows[0], rows[1], rows[2]]
+        copied = [not row.flags.c_contiguous for row in components]
+        components = [
+            np.ascontiguousarray(row) if copy else row
+            for row, copy in zip(components, copied, strict=True)
+        ]
+        normals = self._rng.standard_normal((3 * plan.num_backgrounds, num))
+        uniforms = self._rng.random((6, num))
+        counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        parents = np.empty(num, dtype=np.int64)
+        electrons = np.empty((3, num))
+        ions = np.empty((3, num))
+        energy = np.zeros(1)
+        num_products = int(
+            kernel(
+                *components,
+                np.ascontiguousarray(weights, dtype=float),
+                np.ascontiguousarray(candidates, dtype=np.int64),
+                normals,
+                uniforms,
+                float(nu_max),
+                float(self._masses[species]),
+                *plan.arguments,
+                counts,
+                parents,
+                electrons,
+                ions,
+                energy,
             )
-            diagnostics.energy_change += _kinetic_energy(
-                self._masses[product], product_weights, product_velocities
-            )
-        # each ionization consumed one neutral of its background
-        consumed.setdefault(background, []).append(
-            NewMarkers(
-                xp.array(product_positions, copy=True),
-                xp.array(ion_velocities, copy=True),
-                xp.array(product_weights, copy=True),
-            )
+        )
+        for axis, copy in enumerate(copied):
+            if copy:
+                rows[axis] = components[axis]
+        self._finish_kernel(
+            species,
+            plan,
+            positions,
+            weights,
+            counts,
+            parents,
+            electrons,
+            ions,
+            energy,
+            num_products,
+            created,
+            diagnostics,
+            consumed,
         )
 
     @method(
@@ -1407,7 +1438,9 @@ class MonteCarloCollisions:
         if num_candidates == 0:
             return MCCResult(velocities, removed, created, diagnostics)
 
-        if plan is not None and (on_device or isinstance(self._rng, np.random.Generator)):
+        if plan is not None and (
+            on_device or isinstance(self._rng, np.random.Generator)
+        ):
             self._collide_kernel(
                 species,
                 plan,
