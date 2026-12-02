@@ -6,6 +6,7 @@ The cross sections are synthetic, not physical data.
 from __future__ import annotations
 
 import cunumpy as xp
+from cunumpy.kernel_testing import fake_cupy_active
 import pytest
 import scope_profiler as sp
 
@@ -19,7 +20,10 @@ REACTOR_REGIONS = {
     "plasmacoll.collide_species",
     "plasmacoll.collide",
 }
-COLLIDE_REGION = "plasmacoll.collide_kernel"
+#: the compiled step of the common case, the array operations on the fake CuPy
+COLLIDE_REGION = (
+    "plasmacoll.collide_process" if fake_cupy_active() else "plasmacoll.collide_kernel"
+)
 
 
 @pytest.fixture(autouse=True)

@@ -203,6 +203,13 @@ def make_rng(seed: int | None = None, rank: int = 0) -> Any:
     return np.random.default_rng(sequence)
 
 
+def _fake_cupy() -> bool:
+    """Tell whether the arrays are those of the fake CuPy (no CUDA kernels)."""
+    from cunumpy.kernel_testing import fake_cupy_active
+
+    return fake_cupy_active()
+
+
 def _max_squared_speed(velocities: Array) -> float:
     """Return the largest squared speed, without a temporary array on NumPy.
 
@@ -1417,7 +1424,7 @@ class MonteCarloCollisions:
                 stacklevel=2,
             )
             self._warned_probability = True
-        on_device = xp.is_gpu(velocities)
+        on_device = xp.is_gpu(velocities) and not _fake_cupy()
         plan = (
             self.kernel_plan(species)
             if self._use_kernel and (on_device or isinstance(velocities, np.ndarray))
