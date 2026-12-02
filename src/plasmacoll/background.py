@@ -129,7 +129,9 @@ class DensityProfile:
 
     def __call__(self, positions: Array) -> Array:
         """Return the density factor at marker ``positions`` (shape ``(N, ndim)``)."""
-        return xp.interp(positions[:, self.axis], self.positions, self.factors)
+        return xp.interp(
+            xp.ascontiguousarray(positions[:, self.axis]), self.positions, self.factors
+        )
 
 
 @dataclass(frozen=True)
