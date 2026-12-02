@@ -19,12 +19,7 @@ REACTOR_REGIONS = {
     "plasmacoll.collide_species",
     "plasmacoll.collide",
 }
-#: the compiled step of the common case on NumPy, the array operations on CuPy
-COLLIDE_REGION = (
-    "plasmacoll.collide_kernel"
-    if xp.get_backend() == "numpy"
-    else "plasmacoll.collide_process"
-)
+COLLIDE_REGION = "plasmacoll.collide_kernel"
 
 
 @pytest.fixture(autouse=True)
