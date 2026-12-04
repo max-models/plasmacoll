@@ -8,6 +8,7 @@ from __future__ import annotations
 import cunumpy as xp
 import pytest
 import scope_profiler as sp
+from cunumpy.kernel_testing import fake_cupy_active
 
 from plasmacoll import CollisionProcess, ParticleArrays, ZeroDReactor
 from plasmacoll.tests.unit._helpers import M_E, beam, constant, operator
@@ -18,8 +19,11 @@ REACTOR_REGIONS = {
     "plasmacoll.reactor_step",
     "plasmacoll.collide_species",
     "plasmacoll.collide",
-    "plasmacoll.collide_process",
 }
+#: the compiled step of the common case, the array operations on the fake CuPy
+COLLIDE_REGION = (
+    "plasmacoll.collide_process" if fake_cupy_active() else "plasmacoll.collide_kernel"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +56,9 @@ def test_regions_are_off_by_default() -> None:
 @pytest.mark.parametrize("tags", [["plasmacoll"], ["*"]])
 def test_enabling_the_tag_records_the_regions(tags: list[str]) -> None:
     names = _region_names_of_a_reactor_run(enable_tags=tags)
-    assert names == REACTOR_REGIONS | {"user.run"}
+    # "*" also turns on cunumpy's regions (the compiled kernel's own)
+    names = {name for name in names if not name.startswith("cunumpy.")}
+    assert names == REACTOR_REGIONS | {COLLIDE_REGION, "user.run"}
 
 
 def test_the_opt_in_tag_has_an_entry_point():
