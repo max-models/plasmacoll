@@ -80,6 +80,14 @@ from plasmacoll.cross_sections import (
     find_lxcat_process,
     read_lxcat,
 )
+from plasmacoll.decay import (
+    BMI_I,
+    EMI_BF4,
+    EMI_IM,
+    Decay,
+    DecayResult,
+    IonicLiquid,
+)
 from plasmacoll.fusion import FUSION_REACTIONS, FusionReaction
 from plasmacoll.hydrogen import proton_hydrogen_processes
 from plasmacoll.markers import MarkerSet, ParticleArrays
@@ -120,6 +128,12 @@ __version__ = "0.3.0"
 sp.register_opt_in_tag(*PROFILE_TAGS)
 
 __all__ = [
+    "BMI_I",
+    "EMI_BF4",
+    "EMI_IM",
+    "Decay",
+    "DecayResult",
+    "IonicLiquid",
     "FUSION_REACTIONS",
     "RUDD_H2",
     "BeamGasReaction",

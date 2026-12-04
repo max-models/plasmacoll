@@ -6,6 +6,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `plasmacoll.decay`: unimolecular decay in flight, `parent -> ion + neutral`, for the
+  cluster ions of ionic-liquid electrospray beams. `Decay` has a first-order rate
+  `k(E) = exp(gamma |E| / T) / tau` (field-enhanced breakup), `survival`, `depth` and
+  `event_times` along sampled paths (exact for a rate linear between the samples), and
+  `decay_markers`, the step of a particle code: a decaying marker leaves its species and an
+  ion and a neutral marker with its velocity and weight join theirs (mass and momentum
+  conserved exactly). `IonicLiquid` names and weighs the `n`-mer ions and builds their
+  fragmentation channels; `EMI_BF4`, `EMI_IM` and `BMI_I`. The example "Cluster
+  fragmentation".
 - `plasmacoll.surfaces`: yields of particles that hit a surface, against the incident energy
   and angle, for secondary emission, reflection and conversion at walls: `ConstantYield`,
   `TabulatedYield`, `VaughanYield` (Vaughan's secondary-electron yield with its angular
