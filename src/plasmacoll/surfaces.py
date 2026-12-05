@@ -27,8 +27,11 @@ matter, only its energy and its atom):
 - `YamamuraAngularYield`: Yamamura's dependence on the angle of incidence, on top
   of any of the energy laws above.
 
+`ReflectionYield` is the particle reflection coefficient of the projectile, with the
+mean energy the reflected particles keep.
+
 `SPUTTER_TARGETS` holds the data of a few target materials and `sputter_yield`
-builds the yield of a projectile on one of them. `potential_emission_yield` is
+builds the yield of a projectile on one of them (`reflection_yield` its reflection). `potential_emission_yield` is
 Baragiola's secondary-electron yield of slow ions by potential emission.
 
 `surface_yield` builds a yield from a configuration-file entry.
@@ -52,6 +55,7 @@ __all__ = [
     "BohdanskyYield",
     "ConstantYield",
     "PowerLawYield",
+    "ReflectionYield",
     "SputterTarget",
     "SurfaceYield",
     "TabulatedYield",
@@ -62,6 +66,7 @@ __all__ = [
     "krc_nuclear_stopping",
     "potential_emission_yield",
     "reduced_energy",
+    "reflection_yield",
     "sputter_yield",
     "surface_yield",
     "thomas_fermi_nuclear_stopping",
@@ -940,11 +945,16 @@ class SputterPair:
             `BohdanskyYield`.
         f: Yamamura's angular exponent (`YamamuraAngularYield`).
         theta_opt: The angle of the largest yield in degrees.
+        reflection: The coefficients of the particle reflection coefficient
+            (`ReflectionYield`).
+        reflected_energy: The coefficients of the energy reflection coefficient.
     """
 
     yield_at_500: float
     f: float
     theta_opt: float
+    reflection: tuple[float, ...]
+    reflected_energy: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -980,6 +990,11 @@ class SputterTarget:
         return ATOMS[self.symbol][1]
 
 
+def _shape(scale: float) -> tuple[float, ...]:
+    """Return PLACEHOLDER reflection coefficients of the value ``scale`` at low energy."""
+    return (scale, 5.0, 3.0, 0.5, 10.0, 1.5)
+
+
 #: Target materials of magnetron sputtering.
 #:
 #: Checked: the atomic numbers and masses (`ATOMS`), the surface binding energies
@@ -991,7 +1006,9 @@ class SputterTarget:
 #: 20 % of the measured ones); the anchors of the Bohdansky yields at 500 eV (Ar+: as
 #: remembered from Laegreid and Wehner 1961 and Matsunami et al. 1984; the
 #: self-sputter yields guessed of the same order); Yamamura's angular ``f`` and
-#: ``theta_opt`` of every pair (guessed of the typical size). Replace by Yamamura and
+#: ``theta_opt`` of every pair (guessed of the typical size); the reflection
+#: coefficients of every pair (one guessed shape in the reduced energy, scaled to a
+#: guessed low-energy value that grows with the mass ratio). Replace by Yamamura and
 #: Tawara's table (At. Data Nucl. Data Tables 62, 149, 1996), Eckstein's fits (Topics
 #: Appl. Phys. 110, 2007) or SDTrimSP runs.
 SPUTTER_TARGETS: dict[str, SputterTarget] = {
@@ -1003,8 +1020,8 @@ SPUTTER_TARGETS: dict[str, SputterTarget] = {
         w=2.14,
         s=2.5,
         pairs={
-            "Ar": SputterPair(2.0, 1.8, 65.0),
-            "Cu": SputterPair(2.2, 1.6, 60.0),
+            "Ar": SputterPair(2.0, 1.8, 65.0, _shape(0.12), _shape(0.035)),
+            "Cu": SputterPair(2.2, 1.6, 60.0, _shape(0.04), _shape(0.01)),
         },
     ),
     "Ti": SputterTarget(
@@ -1015,8 +1032,8 @@ SPUTTER_TARGETS: dict[str, SputterTarget] = {
         w=2.57,
         s=2.5,
         pairs={
-            "Ar": SputterPair(0.51, 1.8, 65.0),
-            "Ti": SputterPair(0.45, 1.6, 60.0),
+            "Ar": SputterPair(0.51, 1.8, 65.0, _shape(0.06), _shape(0.015)),
+            "Ti": SputterPair(0.45, 1.6, 60.0, _shape(0.04), _shape(0.01)),
         },
     ),
     "Cr": SputterTarget(
@@ -1027,8 +1044,8 @@ SPUTTER_TARGETS: dict[str, SputterTarget] = {
         w=1.97,
         s=2.5,
         pairs={
-            "Ar": SputterPair(1.18, 1.8, 65.0),
-            "Cr": SputterPair(1.1, 1.6, 60.0),
+            "Ar": SputterPair(1.18, 1.8, 65.0, _shape(0.08), _shape(0.025)),
+            "Cr": SputterPair(1.1, 1.6, 60.0, _shape(0.04), _shape(0.01)),
         },
     ),
     "Al": SputterTarget(
@@ -1039,11 +1056,25 @@ SPUTTER_TARGETS: dict[str, SputterTarget] = {
         w=2.17,
         s=2.5,
         pairs={
-            "Ar": SputterPair(1.05, 1.8, 65.0),
-            "Al": SputterPair(0.9, 1.6, 60.0),
+            "Ar": SputterPair(1.05, 1.8, 65.0, _shape(0.01), _shape(0.002)),
+            "Al": SputterPair(0.9, 1.6, 60.0, _shape(0.04), _shape(0.01)),
         },
     ),
 }
+
+
+def _pair(projectile: str, target: str) -> tuple[SputterTarget, SputterPair]:
+    """Return the target and the pair data of ``projectile`` on ``target``."""
+    if target not in SPUTTER_TARGETS:
+        raise KeyError(
+            f"no sputter data for target {target!r}: {sorted(SPUTTER_TARGETS)}"
+        )
+    material = SPUTTER_TARGETS[target]
+    if projectile not in material.pairs:
+        raise KeyError(
+            f"no sputter data for {projectile!r} on {target!r}: {sorted(material.pairs)}"
+        )
+    return material, material.pairs[projectile]
 
 
 def sputter_yield(
@@ -1067,16 +1098,7 @@ def sputter_yield(
     Returns:
         The yield, a function of the energy (eV) and the incidence cosine.
     """
-    if target not in SPUTTER_TARGETS:
-        raise KeyError(
-            f"no sputter data for target {target!r}: {sorted(SPUTTER_TARGETS)}"
-        )
-    material = SPUTTER_TARGETS[target]
-    if projectile not in material.pairs:
-        raise KeyError(
-            f"no sputter data for {projectile!r} on {target!r}: {sorted(material.pairs)}"
-        )
-    pair = material.pairs[projectile]
+    material, pair = _pair(projectile, target)
     z1, m1 = ATOMS[projectile]
     atoms = (z1, m1, material.z, material.mass_u, material.surface_binding_energy)
     energy_law: SurfaceYield
@@ -1091,6 +1113,117 @@ def sputter_yield(
     return YamamuraAngularYield(energy_law, pair.f, pair.theta_opt)
 
 
+def _reflection_fit(epsilon: np.ndarray, c: tuple[float, ...]) -> np.ndarray:
+    """Return ``c1 ln(c2 eps + e) / (1 + c3 eps^c4 + c5 eps^c6)``."""
+    eps = np.maximum(epsilon, 0.0)
+    return (
+        c[0]
+        * np.log(c[1] * eps + np.e)
+        / (1.0 + c[2] * eps ** c[3] + c[4] * eps ** c[5])
+    )
+
+
+@method(
+    equations={
+        "particle": r"R_N(\varepsilon) = \frac{a_1 \ln(a_2\varepsilon + e)}{1 + a_3\varepsilon^{a_4} + a_5\varepsilon^{a_6}}",
+        "energy": r"R_E(\varepsilon) = \frac{b_1 \ln(b_2\varepsilon + e)}{1 + b_3\varepsilon^{b_4} + b_5\varepsilon^{b_6}}, \qquad \frac{\langle E_r\rangle}{E} = \frac{R_E}{R_N}",
+    },
+    assumptions=(
+        r"$\varepsilon$ Lindhard's reduced energy (`reduced_energy`); normal incidence (the reflection grows at oblique incidence, not modelled)",
+        r"the coefficients $a_i$, $b_i$ depend on the projectile–target pair through the mass ratio; those of `SPUTTER_TARGETS` are PLACEHOLDERS",
+    ),
+    references=(
+        "Ito et al., report IPPJ-AM-41, Institute of Plasma Physics, Nagoya University (1985)",
+        "[Thomas, Janev and Smith, Nucl. Instrum. Methods B 69, 427 (1992)](https://doi.org/10.1016/0168-583X(92)95302-U)",
+    ),
+)
+@dataclass(frozen=True)
+class ReflectionYield:
+    """The particle reflection coefficient of a projectile on a target.
+
+    The yield of a reflection process: the fraction ``R_N`` of the projectiles that
+    leave the surface again, as fast neutrals, as a function of the incident energy;
+    `mean_energy_fraction` gives the mean energy they keep. Both follow the fitted
+    form of Ito et al., in the reduced energy.
+
+    Attributes:
+        projectile_z: The atomic number of the projectile.
+        projectile_mass_u: The projectile mass in u.
+        target_z: The atomic number of the target.
+        target_mass_u: The target mass in u.
+        particle: The six coefficients ``a_i`` of ``R_N``.
+        energy: The six coefficients ``b_i`` of the energy reflection ``R_E``.
+    """
+
+    projectile_z: int
+    projectile_mass_u: float
+    target_z: int
+    target_mass_u: float
+    particle: tuple[float, ...]
+    energy: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        """Check the coefficients."""
+        for name in ("particle", "energy"):
+            values = tuple(float(c) for c in getattr(self, name))
+            if len(values) != 6 or values[0] < 0.0:
+                raise ValueError(f"{name} needs six coefficients, the first >= 0")
+            object.__setattr__(self, name, values)
+
+    def to_dict(self) -> dict:
+        """Return the configuration-file form."""
+        out = {"model": "reflection", **asdict(self)}
+        out["particle"], out["energy"] = list(self.particle), list(self.energy)
+        return out
+
+    def _epsilon(self, energy: np.ndarray) -> np.ndarray:
+        """Return the reduced energy of ``energy`` (eV)."""
+        return reduced_energy(
+            energy,
+            self.projectile_z,
+            self.projectile_mass_u,
+            self.target_z,
+            self.target_mass_u,
+        )
+
+    def energy_coefficient(self, energy: Array | float) -> np.ndarray:
+        """Return the energy reflection coefficient ``R_E`` at ``energy`` (eV)."""
+        energy = np.asarray(energy, dtype=float)
+        return _reflection_fit(self._epsilon(energy), self.energy)
+
+    def mean_energy_fraction(self, energy: Array | float) -> np.ndarray:
+        """Return ``R_E / R_N``, the mean energy of a reflected particle over ``E``."""
+        particle = self(energy)
+        ratio = self.energy_coefficient(energy) / np.where(particle > 0, particle, 1.0)
+        return np.where(particle > 0.0, ratio, 0.0)
+
+    def __call__(
+        self, energy: Array | float, cos_incidence: Array | float = 1.0
+    ) -> np.ndarray:
+        """Return the particle reflection coefficient ``R_N`` at ``energy`` (eV)."""
+        energy, _ = _energies(energy, cos_incidence)
+        return _reflection_fit(self._epsilon(energy), self.particle)
+
+
+def reflection_yield(projectile: str, target: str) -> ReflectionYield:
+    """Return the `ReflectionYield` of a projectile on a target of `SPUTTER_TARGETS`.
+
+    The coefficients are PLACEHOLDERS (see `SPUTTER_TARGETS`).
+
+    Args:
+        projectile: The symbol of the projectile atom (a key of `ATOMS`).
+        target: The symbol of the target (a key of `SPUTTER_TARGETS`).
+
+    Returns:
+        The reflection coefficient.
+    """
+    material, pair = _pair(projectile, target)
+    z1, m1 = ATOMS[projectile]
+    return ReflectionYield(
+        z1, m1, material.z, material.mass_u, pair.reflection, pair.reflected_energy
+    )
+
+
 _MODELS: dict[str, Callable[..., SurfaceYield]] = {
     "constant": ConstantYield,
     "table": TabulatedYield,
@@ -1100,6 +1233,7 @@ _MODELS: dict[str, Callable[..., SurfaceYield]] = {
     "yamamura_tawara": YamamuraTawaraYield,
     "yamamura_angle": YamamuraAngularYield,
     "sputter": sputter_yield,
+    "reflection": ReflectionYield,
 }
 
 
@@ -1109,7 +1243,8 @@ def surface_yield(entry: float | Mapping[str, Any] | SurfaceYield) -> SurfaceYie
     Args:
         entry: A number (a `ConstantYield`), a mapping with ``model``
             (``"constant"``, ``"table"``, ``"vaughan"``, ``"power_law"``,
-            ``"bohdansky"``, ``"yamamura_tawara"``, ``"yamamura_angle"``) and the
+            ``"bohdansky"``, ``"yamamura_tawara"``, ``"yamamura_angle"``,
+            ``"reflection"``) and the
             settings of that class, ``model: "sputter"`` with the arguments of
             `sputter_yield`, or a yield, which is returned as it is.
 
