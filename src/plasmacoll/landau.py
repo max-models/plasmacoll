@@ -2,9 +2,12 @@
 
 The markers of a cell move in velocity space under the Landau operator discretised as a
 metriplectic (metric) bracket (Carrillo et al. 2020, Hirvijoki 2021). Each species is
-smoothed with a Gaussian of width ``eps``, ``f(v) = sum_q w_q psi(v - v_q)``, and has the
-discrete entropy ``S = -sum_p w_p ln f(v_p)``; its score ``G_p = -(1 / w_p) dS/dv_p``
-tends to ``grad ln f``. A marker ``p`` of species ``a`` colliding with species ``b``
+smoothed with a Gaussian of width ``eps``, ``f_p = alpha w_p + sum_{q != p} w_q psi(v_p -
+v_q)``, and has the discrete entropy ``S = -sum_p w_p ln f_p``; its score ``G_p = -(1 /
+w_p) dS/dv_p`` tends to ``grad ln f``. A marker's own Gaussian counts with a small
+weight ``alpha`` (`self_weights`), which keeps the rates within 5 % of the NRL rates and
+the equilibrium Maxwellian from about a hundred markers per cell; the full sum
+(``alpha = 1``) is slow and light-tailed at a finite number of markers. A marker ``p`` of species ``a`` colliding with species ``b``
 moves as
 
     dv_p/dt = -(c_ab / (m_a V)) sum_q w_q Q(v_p - v_q) (G_p / m_a - G_q / m_b),
@@ -71,12 +74,15 @@ from plasmacoll.kernels.landau_score import kernel as _score_kernel
 __all__ = [
     "ACCELERATION",
     "SCHEMES",
+    "SELF_FLOOR",
+    "SELF_FRACTION",
     "SOFTENING",
     "bandwidth",
     "collide_inter",
     "collide_intra",
     "entropy",
     "landau_coefficient",
+    "self_weights",
 ]
 
 #: The time steps, the ``scheme`` argument.
@@ -96,6 +102,13 @@ ACCELERATION = 10
 
 #: Silverman's factor of the Gaussian width in three dimensions, ``(4 / 5)^(1 / 7)``.
 SILVERMAN = 0.8 ** (1.0 / 7.0)
+
+#: The default weight of a marker's own Gaussian in its density, as a fraction of the
+#: density the others of a Maxwellian cell give at its centre (`self_weights`).
+SELF_FRACTION = 0.005
+
+#: The lowest default self weight: a marker alone in its cell keeps a density.
+SELF_FLOOR = 0.01
 
 
 def landau_coefficient(
@@ -118,6 +131,25 @@ def landau_coefficient(
     )
 
 
+def _spread(cells: CellMarkers, temperature_floor: float) -> tuple[Array, Array]:
+    """Return the thermal speed of one component and the number of markers per cell."""
+    num_cells = cells.num_cells
+    keys, weights, velocities = cells.keys, cells.weights, cells.velocities
+    weight = xp.bincount(keys, weights=weights, minlength=num_cells)
+    safe = xp.where(weight > 0.0, weight, 1.0)
+    variance = xp.zeros(num_cells)
+    for d in range(3):
+        mean = xp.bincount(keys, weights=weights * velocities[d], minlength=num_cells)
+        square = xp.bincount(
+            keys, weights=weights * velocities[d] ** 2, minlength=num_cells
+        )
+        variance += (square - mean**2 / safe) / safe
+    floor = temperature_floor * ELEMENTARY_CHARGE / cells.mass
+    sigma = xp.sqrt(xp.maximum(variance / 3.0, floor))
+    counts = xp.maximum(cells.cell_start[1:] - cells.cell_start[:-1], 1)
+    return sigma, counts.astype(float)
+
+
 def bandwidth(
     cells: CellMarkers,
     width: float | None = None,
@@ -137,27 +169,60 @@ def bandwidth(
     Returns:
         The width of every cell, ``(cells,)``.
     """
-    num_cells = cells.num_cells
     if width is not None:
-        return xp.full(num_cells, float(width))
-    keys, weights, velocities = cells.keys, cells.weights, cells.velocities
-    weight = xp.bincount(keys, weights=weights, minlength=num_cells)
-    safe = xp.where(weight > 0.0, weight, 1.0)
-    variance = xp.zeros(num_cells)
-    for d in range(3):
-        mean = xp.bincount(keys, weights=weights * velocities[d], minlength=num_cells)
-        square = xp.bincount(
-            keys, weights=weights * velocities[d] ** 2, minlength=num_cells
-        )
-        variance += (square - mean**2 / safe) / safe
-    floor = temperature_floor * ELEMENTARY_CHARGE / cells.mass
-    sigma = xp.sqrt(xp.maximum(variance / 3.0, floor))
-    counts = xp.maximum(cells.cell_start[1:] - cells.cell_start[:-1], 1)
-    return SILVERMAN * sigma * counts.astype(float) ** (-1.0 / 7.0)
+        return xp.full(cells.num_cells, float(width))
+    sigma, counts = _spread(cells, temperature_floor)
+    return SILVERMAN * sigma * counts ** (-1.0 / 7.0)
 
 
-def _density(cells: CellMarkers, velocities: Array, inv_two_eps2: Array) -> Array:
-    """Return the regularised density of every marker at ``velocities``."""
+def self_weights(
+    cells: CellMarkers,
+    width: float | Array | None = None,
+    fraction: float = SELF_FRACTION,
+    temperature_floor: float = 0.01,
+) -> Array:
+    """Return the weight of a marker's own Gaussian in its density, in every cell.
+
+    The density of marker ``p`` is ``w_p alpha + sum_{q != p} w_q psi(v_p - v_q)``.
+    The full Gaussian sum (``alpha = 1``) smooths the score of a marker by its own
+    Gaussian: the rates come out too slow (0.66 of the NRL rate at 125 markers per
+    cell, 0.89 at 2000) and the equilibrium has light tails. Leaving it out (``alpha
+    = 0``) makes the rates too fast and the tails heavy. Here ``alpha`` is
+    ``fraction`` of the density the other ``N - 1`` markers of a Maxwellian cell give at
+    its centre, ``(N - 1) (eps^2 / (sigma^2 + eps^2))^(3/2)`` (at most 1): with the
+    default fraction the rates are within 5 % of the NRL rate from 125 to 2000 markers
+    per cell, and the equilibrium is Maxwellian (kurtosis 3.0). It is at least
+    `SELF_FLOOR`, so that a marker alone in its cell keeps a density. The weight
+    depends only on the number of markers and the temperature of the cell, which the
+    collisions of one species keep.
+
+    Args:
+        cells: The markers of the species, sorted by cell.
+        width: The Gaussian width in m/s, one for all cells or one per cell;
+            Silverman's rule by default (`bandwidth`).
+        fraction: The weight as a fraction of the density of the others.
+        temperature_floor: The lowest temperature (eV) of ``sigma``.
+
+    Returns:
+        The weight ``alpha`` of every cell, ``(cells,)``.
+    """
+    sigma, counts = _spread(cells, temperature_floor)
+    eps = (
+        SILVERMAN * sigma * counts ** (-1.0 / 7.0)
+        if width is None
+        else xp.asarray(width, dtype=float) * xp.ones(cells.num_cells)
+    )
+    ratio = eps**2 / (sigma**2 + eps**2)
+    return xp.clip(fraction * (counts - 1.0) * ratio**1.5, SELF_FLOOR, 1.0)
+
+
+def _density(
+    cells: CellMarkers, velocities: Array, inv_two_eps2: Array, self_weight: Array
+) -> Array:
+    """Return the regularised density of every marker at ``velocities``.
+
+    The marker's own Gaussian counts with ``self_weight`` (per cell) of its weight.
+    """
     density = xp.empty(cells.weights.shape[0])
     _run(
         _density_kernel,
@@ -169,7 +234,7 @@ def _density(cells: CellMarkers, velocities: Array, inv_two_eps2: Array) -> Arra
         inv_two_eps2,
         density,
     )
-    return density
+    return density - (1.0 - self_weight[cells.keys]) * cells.weights
 
 
 def _score(
@@ -230,6 +295,7 @@ def _entropy(cells: CellMarkers, density: Array) -> Array:
 def entropy(
     cells: CellMarkers,
     width: float | Array | None = None,
+    self_weight: float | Array | None = None,
     temperature_floor: float = 0.01,
 ) -> Array:
     """Return the discrete entropy ``-sum_p w_p ln f(v_p)`` of every cell.
@@ -241,6 +307,8 @@ def entropy(
         cells: The markers of the species, sorted by cell.
         width: The Gaussian width in m/s, one for all cells or one per cell (as
             returned by `bandwidth`); Silverman's rule by default.
+        self_weight: The weight of a marker's own Gaussian in its density, one for
+            all cells or one per cell; `self_weights` by default.
         temperature_floor: The lowest temperature (eV) of Silverman's rule.
 
     Returns:
@@ -251,8 +319,13 @@ def entropy(
         if width is None
         else xp.asarray(width, dtype=float) * xp.ones(cells.num_cells)
     )
+    alpha = (
+        self_weights(cells, eps, temperature_floor=temperature_floor)
+        if self_weight is None
+        else xp.asarray(self_weight, dtype=float) * xp.ones(cells.num_cells)
+    )
     inv = 0.5 / eps**2
-    return _entropy(cells, _density(cells, cells.velocities, inv))
+    return _entropy(cells, _density(cells, cells.velocities, inv, alpha))
 
 
 def _gonzalez(
@@ -262,6 +335,7 @@ def _gonzalez(
     score: list[Array],
     start_density: list[Array],
     inv: list[Array],
+    alphas: list[Array],
 ) -> list[Array]:
     """Return the scores with Gonzalez's correction: a discrete gradient of the entropy.
 
@@ -275,12 +349,12 @@ def _gonzalez(
     excess = xp.zeros(num_cells)
     norm = xp.zeros(num_cells)
     steps = []
-    for s, v0, v1, g, f0, a in zip(
-        species, start, end, score, start_density, inv, strict=True
+    for s, v0, v1, g, f0, a, alpha in zip(
+        species, start, end, score, start_density, inv, alphas, strict=True
     ):
         delta = v1 - v0
         steps.append(delta)
-        change = -s.weights * xp.log(_density(s, v1, a) / f0)
+        change = -s.weights * xp.log(_density(s, v1, a, alpha) / f0)
         change = change + s.weights * xp.sum(g * delta, axis=0)
         excess = excess + xp.bincount(s.keys, weights=change, minlength=num_cells)
         norm = norm + xp.bincount(
@@ -351,6 +425,7 @@ def _collide(
     dt: float,
     scheme: str,
     widths: Sequence[Array],
+    alphas: Sequence[Array],
     softening: float,
     tolerance: float,
     max_iterations: int,
@@ -374,7 +449,8 @@ def _collide(
 
     def scores(velocities: list[Array]) -> tuple[list[Array], list[Array]]:
         densities = [
-            _density(s, v, a) for s, v, a in zip(species, velocities, inv, strict=True)
+            _density(s, v, a, alpha)
+            for s, v, a, alpha in zip(species, velocities, inv, alphas, strict=True)
         ]
         return densities, [
             _score(s, v, a, f)
@@ -419,7 +495,9 @@ def _collide(
         middle = [0.5 * (v0 + v1) for v0, v1 in zip(start, current, strict=True)]
         score = scores(middle)[1]
         if scheme == "discrete_gradient":
-            score = _gonzalez(species, start, current, score, start_density, inv)
+            score = _gonzalez(
+                species, start, current, score, start_density, inv, list(alphas)
+            )
         new = step(middle, score)
         evaluations += 1
         # the residual of the fixed point, in Gaussian widths
@@ -469,11 +547,19 @@ def _cell_coef(
     return xp.asarray(coef, dtype=float) * xp.ones(a.num_cells)
 
 
-def _width(cells: CellMarkers, width: float | None, temperature_floor: float) -> Array:
-    """Return the Gaussian width of every cell, checking the velocities."""
+def _smoothing(
+    cells: CellMarkers,
+    width: float | None,
+    self_weight: float | None,
+    temperature_floor: float,
+) -> tuple[Array, Array]:
+    """Return the Gaussian width and self weight of every cell, checking the velocities."""
     if cells.velocities.shape[0] != 3:
         raise ValueError("Landau collisions need three velocity components")
-    return bandwidth(cells, width, temperature_floor)
+    eps = bandwidth(cells, width, temperature_floor)
+    if self_weight is not None:
+        return eps, xp.full(cells.num_cells, float(self_weight))
+    return eps, self_weights(cells, eps, temperature_floor=temperature_floor)
 
 
 def _relaxation_problem() -> ConvergenceProblem:
@@ -509,13 +595,13 @@ def _relaxation_problem() -> ConvergenceProblem:
 @method(
     equations={
         "drift": r"\frac{d\mathbf{v}_p}{dt} = -\frac{c_{ab}}{m_a V}\sum_{q\in b} w_q\, \mathsf{Q}(\mathbf{v}_p - \mathbf{v}_q)\left(\frac{\mathbf{G}_p}{m_a} - \frac{\mathbf{G}_q}{m_b}\right), \qquad \mathsf{Q}(\mathbf{u}) = \frac{|\mathbf{u}|^2\mathsf{I} - \mathbf{u}\mathbf{u}^\top}{(|\mathbf{u}|^2 + \delta^2)^{3/2}}, \qquad c_{ab} = \frac{q_a^2 q_b^2\ln\Lambda}{8\pi\varepsilon_0^2}",
-        "entropy": r"S = -\sum_p w_p \ln f_\epsilon(\mathbf{v}_p), \qquad f_\epsilon(\mathbf{v}) = \sum_q w_q\, e^{-|\mathbf{v} - \mathbf{v}_q|^2/2\epsilon^2}, \qquad \mathbf{G}_p = -\frac{1}{w_p}\frac{\partial S}{\partial \mathbf{v}_p}",
+        "entropy": r"S = -\sum_p w_p \ln f_p, \qquad f_p = \alpha w_p + \sum_{q \ne p} w_q\, e^{-|\mathbf{v}_p - \mathbf{v}_q|^2/2\epsilon^2}, \qquad \mathbf{G}_p = -\frac{1}{w_p}\frac{\partial S}{\partial \mathbf{v}_p}",
         "step": r"\mathbf{v}^{n+1} = \mathbf{v}^n + \Delta t\, \mathbf{F}\!\left(\tfrac{1}{2}(\mathbf{v}^n + \mathbf{v}^{n+1}), \bar{\mathbf{G}}\right), \qquad \bar{\mathbf{G}}\cdot(\mathbf{v}^{n+1} - \mathbf{v}^n) = -(S^{n+1} - S^n)",
     },
     order=2,
     assumptions=(
         r"the markers of a cell collide with each other only; the Landau operator, non-relativistic, the Coulomb logarithm fixed or from the NRL formulas per cell",
-        r"the distribution smoothed with a Gaussian of width $\epsilon$ (Silverman's rule per cell by default) for the entropy only",
+        r"the distribution smoothed with a Gaussian of width $\epsilon$ (Silverman's rule per cell by default) for the entropy only, a marker's own Gaussian with the weight $\alpha$ of `self_weights`",
         r"number, momentum and energy kept to the fixed-point tolerance and $S^{n+1} \ge S^n$ with the Gonzalez discrete gradient, for any marker weights",
         r"the Landau tensor softened over $\delta = 0.1\,\epsilon$ by default, which keeps $\mathsf{Q}\mathbf{u} = 0$ and $\mathsf{Q} \succeq 0$",
         r"direct pair sums, $O(N^2)$ per cell",
@@ -535,6 +621,7 @@ def collide_intra(
     coulomb_log: float | None = None,
     scheme: str = "discrete_gradient",
     width: float | None = None,
+    self_weight: float | None = None,
     softening: float = SOFTENING,
     tolerance: float = 1e-10,
     max_iterations: int = 50,
@@ -552,6 +639,8 @@ def collide_intra(
         scheme: The time step, one of `SCHEMES`.
         width: The Gaussian width of the entropy in m/s; Silverman's rule per cell
             by default (`bandwidth`).
+        self_weight: The weight of a marker's own Gaussian in its density, 1 for
+            the full Gaussian sum; `self_weights` per cell by default.
         softening: The softening length of the Landau tensor, as a fraction of the
             Gaussian width (of the narrower species); 0 for the bare tensor.
         tolerance: The fixed-point iteration stops when no velocity changes by more
@@ -571,7 +660,7 @@ def collide_intra(
         ValueError: If the velocities do not have three components or ``scheme`` is
             unknown.
     """
-    eps = _width(cells, width, temperature_floor)
+    eps, alpha = _smoothing(cells, width, self_weight, temperature_floor)
     coef = _cell_coef(cells, cells, cell_volume, coulomb_log, temperature_floor)
     return _collide(
         [cells],
@@ -580,6 +669,7 @@ def collide_intra(
         dt,
         scheme,
         [eps],
+        [alpha],
         softening,
         tolerance,
         max_iterations,
@@ -596,6 +686,7 @@ def collide_inter(
     coulomb_log: float | None = None,
     scheme: str = "discrete_gradient",
     width: float | tuple[float, float] | None = None,
+    self_weight: float | None = None,
     softening: float = SOFTENING,
     tolerance: float = 1e-10,
     max_iterations: int = 50,
@@ -617,6 +708,8 @@ def collide_inter(
         scheme: The time step, one of `SCHEMES`.
         width: The Gaussian widths in m/s, one for both species or a pair;
             Silverman's rule per cell by default (`bandwidth`).
+        self_weight: The weight of a marker's own Gaussian in its density, 1 for
+            the full Gaussian sum; `self_weights` per cell and species by default.
         softening: The softening length of the Landau tensor, as a fraction of the
             Gaussian width (of the narrower species); 0 for the bare tensor.
         tolerance: The fixed-point iteration stops when no velocity changes by more
@@ -639,10 +732,8 @@ def collide_inter(
     if a.num_cells != b.num_cells:
         raise ValueError("both species must be sorted into the same cells")
     width_a, width_b = width if isinstance(width, tuple) else (width, width)
-    eps = [
-        _width(a, width_a, temperature_floor),
-        _width(b, width_b, temperature_floor),
-    ]
+    eps_a, alpha_a = _smoothing(a, width_a, self_weight, temperature_floor)
+    eps_b, alpha_b = _smoothing(b, width_b, self_weight, temperature_floor)
     coef = _cell_coef(a, b, cell_volume, coulomb_log, temperature_floor)
     return _collide(
         [a, b],
@@ -650,7 +741,8 @@ def collide_inter(
         coef,
         dt,
         scheme,
-        eps,
+        [eps_a, eps_b],
+        [alpha_a, alpha_b],
         softening,
         tolerance,
         max_iterations,
