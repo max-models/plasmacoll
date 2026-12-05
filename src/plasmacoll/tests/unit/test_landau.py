@@ -477,7 +477,13 @@ def test_anderson_acceleration_converges_where_plain_iteration_does_not():
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             steps[acceleration] = collide_intra(
-                cells, dt, 1e-6, LOG, acceleration=acceleration, tolerance=1e-12
+                cells,
+                dt,
+                1e-6,
+                LOG,
+                acceleration=acceleration,
+                tolerance=1e-12,
+                halvings=0,
             )
         if acceleration:
             assert not caught
@@ -485,3 +491,38 @@ def test_anderson_acceleration_converges_where_plain_iteration_does_not():
         else:
             assert caught
     assert steps[10] < steps[0]
+
+
+def test_a_slow_electron_among_ions_is_resolved_by_half_steps():
+    """A slow electron scatters off cold ions ~(v_th / v)^3 faster than the rest.
+
+    At 1/50 of the thermal speed its step is too long for the fixed point; the
+    halved steps converge and keep momentum and energy.
+    """
+    count, weight, volume = 250, 1.6e11, 4e-6
+    argon = 39.948 * 1.66054e-27
+    results = {}
+    for halvings in (0, 6):
+        rng = np.random.default_rng(13)
+        electrons = _maxwellian(rng, ELECTRON_MASS, 4.0, count)
+        electrons[:, 0] = [-13740.0, -856.0, 9025.0]
+        ions = _maxwellian(rng, argon, 0.5, count)
+        a = _cells(electrons, np.full(count, weight), [count], ELECTRON_MASS, -E)
+        b = _cells(ions, np.full(count, weight), [count], argon, E)
+        total = _energy(a) + _energy(b)
+        momentum = _momentum(a) + _momentum(b)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            results[halvings] = collide_inter(a, b, 3e-10, volume, halvings=halvings)
+        if halvings:
+            assert not caught
+            np.testing.assert_allclose(_energy(a) + _energy(b), total, rtol=1e-11)
+            np.testing.assert_allclose(
+                _momentum(a) + _momentum(b),
+                momentum,
+                rtol=0,
+                atol=1e-11 * np.max(np.abs(_momentum(a))),
+            )
+        else:
+            assert caught
+    assert results[6] > results[0]
