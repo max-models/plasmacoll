@@ -36,6 +36,8 @@ export default defineDocs({
 			'plasmacoll.population': 'Merging and splitting',
 			'plasmacoll.reactor': 'Zero-dimensional reactor',
 			'plasmacoll.markers': 'Markers',
+			'plasmacoll.coulomb': 'Binary Coulomb collisions',
+			'plasmacoll.landau': 'Landau collisions',
 		},
 	},
 	nav: [
