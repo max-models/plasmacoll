@@ -69,6 +69,7 @@ from plasmacoll.kernels.landau_drift import kernel as _drift_kernel
 from plasmacoll.kernels.landau_score import kernel as _score_kernel
 
 __all__ = [
+    "ACCELERATION",
     "SCHEMES",
     "SOFTENING",
     "bandwidth",
@@ -89,6 +90,9 @@ ROUND_OFF = 1e-9
 #: pull of a marker that comes close in velocity to another, which keeps the implicit
 #: step from stiffening, and changes the rates by the fraction of pairs that close.
 SOFTENING = 0.1
+
+#: The default depth of Anderson's acceleration of the implicit step.
+ACCELERATION = 10
 
 #: Silverman's factor of the Gaussian width in three dimensions, ``(4 / 5)^(1 / 7)``.
 SILVERMAN = 0.8 ** (1.0 / 7.0)
@@ -291,6 +295,55 @@ def _gonzalez(
     ]
 
 
+def _anderson(
+    species: Sequence[CellMarkers],
+    residual: list[Array],
+    image: list[Array],
+    history_f: list[list[Array]],
+    history_g: list[list[Array]],
+) -> list[Array]:
+    """Return the next iterate of Anderson's acceleration (type II), one mix per cell.
+
+    ``residual`` is ``g(x) - x`` of the last iterate (scaled by the Gaussian widths) and
+    ``image`` its ``g(x)``; ``history_f`` and ``history_g`` hold the differences of the
+    last residuals and images. In every cell the coefficients ``gamma`` minimise
+    ``|f - dF gamma|`` over the markers of all species there, and the iterate is
+    ``g - dG gamma``.
+    """
+    depth = len(history_f)
+    num_cells = species[0].num_cells
+    gram = xp.zeros((num_cells, depth, depth))
+    rhs = xp.zeros((num_cells, depth))
+    for k, s in enumerate(species):
+        for i in range(depth):
+            rhs[:, i] += xp.bincount(
+                s.keys,
+                weights=xp.sum(history_f[i][k] * residual[k], axis=0),
+                minlength=num_cells,
+            )
+            for j in range(i, depth):
+                value = xp.bincount(
+                    s.keys,
+                    weights=xp.sum(history_f[i][k] * history_f[j][k], axis=0),
+                    minlength=num_cells,
+                )
+                gram[:, i, j] += value
+                if j != i:
+                    gram[:, j, i] += value
+    # a small Tikhonov term keeps the cells whose history is (nearly) degenerate solvable
+    trace = xp.trace(gram, axis1=1, axis2=2)
+    regular = 1e-10 * trace + 1e-300
+    gram = gram + regular[:, None, None] * xp.eye(depth)[None, :, :]
+    gamma = xp.linalg.solve(gram, rhs[:, :, None])[:, :, 0]
+    mixed = []
+    for k, s in enumerate(species):
+        update = image[k].copy()
+        for i in range(depth):
+            update -= gamma[s.keys, i] * history_g[i][k]
+        mixed.append(update)
+    return mixed
+
+
 def _collide(
     species: Sequence[CellMarkers],
     pairs: Sequence[tuple[int, int]],
@@ -301,12 +354,15 @@ def _collide(
     softening: float,
     tolerance: float,
     max_iterations: int,
+    acceleration: int,
 ) -> int:
     """Move the markers of ``species`` by one step of the collisions of ``pairs``.
 
     ``pairs`` lists ``(i, j)``: species ``i`` collides with the markers of ``j`` with
     the per-cell coefficient ``coef`` (``c_ij`` over the cell volume). Returns the
-    number of evaluations of the bracket.
+    number of evaluations of the bracket. The implicit steps solve for the end
+    velocities by fixed-point iteration, with Anderson's acceleration over the last
+    ``acceleration`` iterates in every cell (none for 0).
     """
     if scheme not in SCHEMES:
         raise ValueError(f"scheme must be one of {SCHEMES}, got {scheme!r}")
@@ -355,6 +411,10 @@ def _collide(
     evaluations = 1
     converged = False
     change = previous = float("inf")
+    history_f: list[list[Array]] = []
+    history_g: list[list[Array]] = []
+    last_f: list[Array] | None = None
+    last_g: list[Array] | None = None
     while evaluations < max_iterations and not converged:
         middle = [0.5 * (v0 + v1) for v0, v1 in zip(start, current, strict=True)]
         score = scores(middle)[1]
@@ -362,14 +422,28 @@ def _collide(
             score = _gonzalez(species, start, current, score, start_density, inv)
         new = step(middle, score)
         evaluations += 1
+        # the residual of the fixed point, in Gaussian widths
+        residual = [(n - c) / w for n, c, w in zip(new, current, scale, strict=True)]
         change = max(
-            (float(xp.max(xp.abs(n - c) / s)) if s.shape[0] else 0.0)
-            for n, c, s in zip(new, current, scale, strict=True)
+            (float(xp.max(xp.abs(f))) if f.shape[1] else 0.0) for f in residual
         )
-        current = new
-        # a change that stops falling below ROUND_OFF is the round-off floor
         converged = change <= tolerance or ROUND_OFF > change >= 0.5 * previous
         previous = change
+        if converged or acceleration == 0:
+            current = new
+            continue
+        if last_f is not None and last_g is not None:
+            history_f.append([f - lf for f, lf in zip(residual, last_f, strict=True)])
+            history_g.append([g - lg for g, lg in zip(new, last_g, strict=True)])
+            if len(history_f) > acceleration:
+                history_f.pop(0)
+                history_g.pop(0)
+        last_f, last_g = residual, new
+        current = (
+            _anderson(species, residual, new, history_f, history_g)
+            if history_f
+            else new
+        )
     if not converged:
         warnings.warn(
             f"the Landau step did not converge in {max_iterations} iterations"
@@ -464,6 +538,7 @@ def collide_intra(
     softening: float = SOFTENING,
     tolerance: float = 1e-10,
     max_iterations: int = 50,
+    acceleration: int = ACCELERATION,
     temperature_floor: float = 0.01,
 ) -> int:
     """Collide the markers of one species with each other by the Landau operator, in place.
@@ -484,6 +559,8 @@ def collide_intra(
             falling below `ROUND_OFF`.
         max_iterations: The most evaluations of the bracket; a `RuntimeWarning`
             if the iteration has not converged by then.
+        acceleration: The depth of Anderson's acceleration of the fixed-point
+            iteration (the iterates it mixes per cell); 0 for plain iteration.
         temperature_floor: The lowest cell temperature (eV) of the Coulomb logarithm
             and of the Gaussian width.
 
@@ -506,6 +583,7 @@ def collide_intra(
         softening,
         tolerance,
         max_iterations,
+        acceleration,
     )
 
 
@@ -521,6 +599,7 @@ def collide_inter(
     softening: float = SOFTENING,
     tolerance: float = 1e-10,
     max_iterations: int = 50,
+    acceleration: int = ACCELERATION,
     temperature_floor: float = 0.01,
 ) -> int:
     """Collide the markers of species ``a`` with those of ``b`` by the Landau operator, in place.
@@ -545,6 +624,8 @@ def collide_inter(
             falling below `ROUND_OFF`.
         max_iterations: The most evaluations of the bracket; a `RuntimeWarning`
             if the iteration has not converged by then.
+        acceleration: The depth of Anderson's acceleration of the fixed-point
+            iteration (the iterates it mixes per cell); 0 for plain iteration.
         temperature_floor: The lowest cell temperature (eV) of the Coulomb logarithm
             and of the Gaussian widths.
 
@@ -573,4 +654,5 @@ def collide_inter(
         softening,
         tolerance,
         max_iterations,
+        acceleration,
     )

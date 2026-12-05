@@ -429,3 +429,23 @@ def test_a_light_beam_in_a_heavy_background_converges_and_slows_down():
     )
     ratio = (np.mean(beam[0]) - speed) / expected
     assert 0.8 < ratio < 1.1
+
+
+def test_anderson_acceleration_converges_where_plain_iteration_does_not():
+    """At nu dt = 0.3 plain iteration stalls; the accelerated one converges and keeps energy."""
+    steps = {}
+    for acceleration in (0, 10):
+        cells = _electrons(12)
+        energy = _energy(cells)
+        dt = 0.3 / _nu(cells)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            steps[acceleration] = collide_intra(
+                cells, dt, 1e-6, LOG, acceleration=acceleration, tolerance=1e-12
+            )
+        if acceleration:
+            assert not caught
+            np.testing.assert_allclose(_energy(cells), energy, rtol=1e-11)
+        else:
+            assert caught
+    assert steps[10] < steps[0]
