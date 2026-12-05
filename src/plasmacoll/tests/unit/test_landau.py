@@ -23,12 +23,15 @@ from plasmacoll.constants import (
 )
 from plasmacoll.coulomb import CellMarkers, relaxation_rate
 from plasmacoll.landau import (
+    SELF_FLOOR,
+    SELF_FRACTION,
     SILVERMAN,
     bandwidth,
     collide_inter,
     collide_intra,
     entropy,
     landau_coefficient,
+    self_weights,
 )
 
 # NumPy markers: the CUDA versions of the kernels are checked against the Pyccel ones
@@ -163,15 +166,24 @@ def test_explicit_step_keeps_momentum_and_energy_to_first_order():
     assert errors[1] < 0.7 * errors[0]
 
 
-def test_discrete_gradient_entropy_never_decreases():
-    """In every cell and every step, for a fixed Gaussian width."""
+@pytest.mark.parametrize("self_weight", [None, 1.0])
+def test_discrete_gradient_entropy_never_decreases(self_weight):
+    """In every cell and every step, for a fixed Gaussian width and self weight."""
     cells = _electrons(3)
     dt = 0.02 / _nu(cells)
     width = 4e5
-    previous = entropy(cells, width)
+    previous = entropy(cells, width, self_weight)
     for _ in range(10):
-        collide_intra(cells, dt, 1e-6, LOG, width=width, tolerance=1e-13)
-        current = entropy(cells, width)
+        collide_intra(
+            cells,
+            dt,
+            1e-6,
+            LOG,
+            width=width,
+            self_weight=self_weight,
+            tolerance=1e-13,
+        )
+        current = entropy(cells, width, self_weight)
         assert np.all(current - previous >= -1e-12 * np.abs(previous))
         previous = current
 
@@ -227,7 +239,7 @@ def test_coefficient_gives_the_nrl_isotropisation_rate_with_the_exact_score():
 
 
 def test_bi_maxwellian_isotropises_near_the_nrl_rate():
-    """``T_perp = 2 T_par`` with 10^3 markers per cell relaxes at 0.8 to 1.05 of the NRL rate."""
+    """``T_perp = 2 T_par`` with 10^3 markers per cell relaxes within 5 % of the NRL rate."""
     rng = np.random.default_rng(2)
     per_cell, num_cells, steps = 1000, 4, 20
     count = per_cell * num_cells
@@ -258,17 +270,17 @@ def test_bi_maxwellian_isotropises_near_the_nrl_rate():
     ratio = np.log((perp - par) / (start_perp - start_par)) / np.log(
         (theory_perp - theory_par) / (start_perp - start_par)
     )
-    assert 0.8 < ratio < 1.05
+    assert 0.93 < ratio < 1.05
 
 
 def test_two_ion_species_exchange_energy_near_the_nrl_rate():
     """Protons at 2 eV and ions of 4 proton masses at 1 eV, the first 10 % of the relaxation.
 
-    At 2000 markers per cell the regularised scores give 0.84 of the NRL exchange rate at
-    the start (0.90 at 8000), and this run about 0.75.
+    With the default self weights the exchange runs at about 0.9 of the NRL rate at 500
+    markers per cell (0.63 with the full Gaussian sum).
     """
     rng = np.random.default_rng(5)
-    per_cell, num_cells, steps = 2000, 2, 10
+    per_cell, num_cells, steps = 500, 2, 10
     count = per_cell * num_cells
     ma, mb = PROTON_MASS, 4 * PROTON_MASS
     ta, tb = 2.0, 1.0
@@ -285,7 +297,7 @@ def test_two_ion_species_exchange_energy_near_the_nrl_rate():
         collide_inter(a, b, dt, 1.0, LOG)
     simulated = _temperature(va, ma) - _temperature(vb, mb)
     ratio = np.log(simulated / start) / -0.1
-    assert 0.65 < ratio < 1.05
+    assert 0.85 < ratio < 1.05
 
 
 def test_a_maxwellian_stays_maxwellian():
@@ -341,6 +353,25 @@ def test_bandwidth_is_silverman_or_fixed():
     np.testing.assert_array_equal(bandwidth(cells, 3e4), [3e4, 3e4])
 
 
+def test_self_weights_follow_the_density_of_the_others():
+    """``fraction (N - 1) (eps^2 / (sigma^2 + eps^2))^(3/2)`` between the floor and 1."""
+    rng = np.random.default_rng(8)
+    velocities = _maxwellian(rng, PROTON_MASS, 1.0, 2501)
+    cells = _cells(velocities, np.ones(2501), [1, 500, 2000], PROTON_MASS, E)
+    alpha = self_weights(cells)
+    sigma = np.sqrt(np.mean(np.var(velocities[:, 1:501], axis=1)))
+    eps = SILVERMAN * sigma * 500 ** (-1 / 7)
+    expected = SELF_FRACTION * 499 * (eps**2 / (sigma**2 + eps**2)) ** 1.5
+    assert alpha[1] == pytest.approx(expected, rel=1e-12)
+    assert alpha[0] == SELF_FLOOR
+    assert alpha[1] < alpha[2] < 1.0
+    np.testing.assert_array_equal(self_weights(cells, fraction=1.0), [SELF_FLOOR, 1, 1])
+    # a fixed width enters the ratio, and a weight of 1 is the full Gaussian sum
+    assert self_weights(cells, 10 * eps)[1] > alpha[1]
+    full = entropy(cells, self_weight=1.0)
+    assert np.all(entropy(cells) > full)
+
+
 def test_landau_coefficient():
     """``q_a^2 q_b^2 lnL / (8 pi eps0^2)``."""
     value = landau_coefficient(E, 2 * E, 10.0)
@@ -384,20 +415,14 @@ def test_errors_and_the_warning_of_a_step_that_does_not_converge():
 
 
 def test_a_light_beam_in_a_heavy_background_converges_and_slows_down():
-    """Beam markers of 1e-6 the background weight: no round-off stall, the NRL drag."""
+    """Beam markers of 1e-6 the background weight: no round-off stall, the NRL drag.
+
+    The drag of one sample scatters by about 15 %, so the mean of six is compared.
+    """
     import math
 
-    rng = np.random.default_rng(11)
     num_cells, background_count, beam_count, steps = 2, 1000, 600, 10
     speed = 2.0 * np.sqrt(2.0 * E / PROTON_MASS)
-    background = _maxwellian(rng, PROTON_MASS, 1.0, background_count)
-    beam = _maxwellian(rng, PROTON_MASS, 1.0, beam_count, drift=speed)
-    w_background = np.full(background_count, DENSITY * num_cells / background_count)
-    w_beam = np.full(beam_count, 1e-6 * DENSITY * num_cells / beam_count)
-    counts_bg = [background_count // num_cells] * num_cells
-    counts_beam = [beam_count // num_cells] * num_cells
-    a = _cells(beam, w_beam, counts_beam, PROTON_MASS, E)
-    b = _cells(background, w_background, counts_bg, PROTON_MASS, E)
     erf = np.vectorize(math.erf)
 
     def slowing_rate(v):
@@ -413,31 +438,42 @@ def test_a_light_beam_in_a_heavy_background_converges_and_slows_down():
         )
 
     dt = 0.2 / slowing_rate(speed) / steps
-    momentum = _momentum(a) + _momentum(b)
-    expected = 0.0
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
-        for _ in range(steps):
-            speeds = np.sqrt(np.sum(beam**2, axis=0))
-            expected -= dt * np.mean(slowing_rate(speeds) * beam[0])
-            assert collide_inter(a, b, dt, 1.0, LOG) < 30
-    np.testing.assert_allclose(
-        _momentum(a) + _momentum(b),
-        momentum,
-        rtol=0,
-        atol=1e-12 * np.max(np.abs(momentum)),
-    )
-    ratio = (np.mean(beam[0]) - speed) / expected
-    assert 0.8 < ratio < 1.1
+    ratios = []
+    for seed in range(11, 17):
+        rng = np.random.default_rng(seed)
+        background = _maxwellian(rng, PROTON_MASS, 1.0, background_count)
+        beam = _maxwellian(rng, PROTON_MASS, 1.0, beam_count, drift=speed)
+        w_background = np.full(background_count, DENSITY * num_cells / background_count)
+        w_beam = np.full(beam_count, 1e-6 * DENSITY * num_cells / beam_count)
+        counts_bg = [background_count // num_cells] * num_cells
+        counts_beam = [beam_count // num_cells] * num_cells
+        a = _cells(beam, w_beam, counts_beam, PROTON_MASS, E)
+        b = _cells(background, w_background, counts_bg, PROTON_MASS, E)
+        momentum = _momentum(a) + _momentum(b)
+        expected = 0.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            for _ in range(steps):
+                speeds = np.sqrt(np.sum(beam**2, axis=0))
+                expected -= dt * np.mean(slowing_rate(speeds) * beam[0])
+                assert collide_inter(a, b, dt, 1.0, LOG) < 30
+        np.testing.assert_allclose(
+            _momentum(a) + _momentum(b),
+            momentum,
+            rtol=0,
+            atol=1e-12 * np.max(np.abs(momentum)),
+        )
+        ratios.append((np.mean(beam[0]) - speed) / expected)
+    assert 0.9 < np.mean(ratios) < 1.1
 
 
 def test_anderson_acceleration_converges_where_plain_iteration_does_not():
-    """At nu dt = 0.3 plain iteration stalls; the accelerated one converges and keeps energy."""
+    """At nu dt = 0.2 plain iteration stalls; the accelerated one converges and keeps energy."""
     steps = {}
     for acceleration in (0, 10):
         cells = _electrons(12)
         energy = _energy(cells)
-        dt = 0.3 / _nu(cells)
+        dt = 0.2 / _nu(cells)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             steps[acceleration] = collide_intra(
