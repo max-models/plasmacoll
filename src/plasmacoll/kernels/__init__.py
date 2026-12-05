@@ -12,9 +12,10 @@ Pyccel version otherwise (see `cunumpy.kernels.KernelPackage`). The Pyccel build
 kept under ``PLASMACOLL_KERNEL_CACHE`` (default ``~/.cache/plasmacoll/kernels``;
 ``PLASMACOLL_OPENMP=0`` builds serial). Importing a kernel needs neither Pyccel nor CuPy.
 
-The kernels are those of the binary Coulomb collisions (`plasmacoll.coulomb`):
+The kernels include those of the binary Coulomb collisions (`plasmacoll.coulomb`):
 ``coulomb_collide_intra`` and ``coulomb_collide_inter``, with the pair scattering of
-their CUDA versions in ``coulomb_pair.cuh``.
+their CUDA versions in ``coulomb_pair.cuh``; those of the Landau collisions
+(`plasmacoll.landau`): ``landau_density``, ``landau_score`` and ``landau_drift``.
 """
 
 import cunumpy as xp

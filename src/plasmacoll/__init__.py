@@ -6,7 +6,7 @@ elastic and backscatter collisions, excitation, ionization, attachment,
 detachment, charge transfer, dissociation and the charge changes of fast beams, with cross sections from tables,
 LXCat files or functions (process sets for argon and sputtered metals in
 `plasmacoll.argon` and `plasmacoll.metals`, caesium in hydrogen in `plasmacoll.caesium`;
-the fusion cross sections and reactivities of Bosch and Hale in `plasmacoll.fusion`), and the binary Coulomb collisions between plasma species in `plasmacoll.coulomb`. It is the collision step of a particle-in-cell code,
+the fusion cross sections and reactivities of Bosch and Hale in `plasmacoll.fusion`), and the Coulomb collisions between plasma species, binary in `plasmacoll.coulomb` and by a metriplectic Landau operator in `plasmacoll.landau`. It is the collision step of a particle-in-cell code,
 or with `ZeroDReactor` a homogeneous reactor (optionally in an electric
 field) for testing cross-section sets. `solve_eedf` solves the two-term
 Boltzmann equation for the same processes, for rates and transport

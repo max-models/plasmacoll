@@ -1,0 +1,431 @@
+"""The metriplectic Landau collisions: conservation, entropy, and the NRL rates.
+
+Markers in a few cells of unit volume, collided with `collide_intra` and
+`collide_inter`. The regularised score makes the relaxation rates slower than the
+NRL ones at a finite number of markers per cell: about 13 % at 10^3 markers with
+Silverman's width (the coefficient itself agrees to 1 % with the exact score of a
+bi-Maxwellian), so the rate tests allow 20 %.
+"""
+
+from __future__ import annotations
+
+import warnings
+
+import cunumpy as xp
+import numpy as np
+import pytest
+
+from plasmacoll.constants import (
+    ELECTRON_MASS,
+    ELEMENTARY_CHARGE,
+    PROTON_MASS,
+    VACUUM_PERMITTIVITY,
+)
+from plasmacoll.coulomb import CellMarkers, relaxation_rate
+from plasmacoll.landau import (
+    SILVERMAN,
+    bandwidth,
+    collide_inter,
+    collide_intra,
+    entropy,
+    landau_coefficient,
+)
+
+# NumPy markers: the CUDA versions of the kernels are checked against the Pyccel ones
+# in test_landau_kernels.py
+pytestmark = pytest.mark.skipif(
+    xp.get_backend() == "cupy", reason="the Landau physics tests use NumPy arrays"
+)
+
+E = ELEMENTARY_CHARGE
+DENSITY = 1.0e20
+LOG = 10.0
+
+
+def _cells(velocities, weights, counts, mass, charge, reduce=None):
+    """The markers, in cell order, with ``counts`` markers per cell."""
+    keys = np.repeat(np.arange(len(counts)), counts)
+    return CellMarkers.from_sorted(
+        velocities, weights, keys, len(counts), mass, charge, reduce=reduce
+    )
+
+
+def _maxwellian(rng, mass, temperature, count, drift=0.0):
+    """``(3, count)`` velocities of a Maxwellian at ``temperature`` (eV)."""
+    velocities = rng.normal(0.0, np.sqrt(temperature * E / mass), (3, count))
+    velocities[0] += drift
+    return velocities
+
+
+def _per_cell(cells, values):
+    """The sum of ``values`` (one per marker) in every cell."""
+    return np.bincount(cells.keys, weights=values, minlength=cells.num_cells)
+
+
+def _momentum(cells):
+    """The momentum of every cell, ``(3, cells)``."""
+    return np.stack(
+        [
+            _per_cell(cells, cells.mass * cells.weights * cells.velocities[d])
+            for d in range(3)
+        ]
+    )
+
+
+def _energy(cells):
+    """The kinetic energy of every cell."""
+    return _per_cell(
+        cells, 0.5 * cells.mass * cells.weights * np.sum(cells.velocities**2, axis=0)
+    )
+
+
+def _temperature(velocities, mass):
+    """The temperature (eV) of equal-weight markers about their mean velocity."""
+    spread = velocities - np.mean(velocities, axis=1, keepdims=True)
+    return mass * np.mean(np.sum(spread**2, axis=0)) / (3.0 * E)
+
+
+def _isotropisation_rate(t_par, t_perp, mass):
+    """The NRL isotropisation rate of a bi-Maxwellian of one species (SI, eV)."""
+    anisotropy = t_perp / t_par - 1.0
+    factor = (
+        -3.0 + (anisotropy + 3.0) * np.arctan(np.sqrt(anisotropy)) / np.sqrt(anisotropy)
+    ) / anisotropy**2
+    return (
+        E**4
+        * DENSITY
+        * LOG
+        / (
+            8.0
+            * np.pi**1.5
+            * VACUUM_PERMITTIVITY**2
+            * np.sqrt(mass)
+            * (t_par * E) ** 1.5
+        )
+        * factor
+    )
+
+
+#: Markers per cell: empty, single, a pair and larger counts.
+COUNTS = np.array([0, 1, 2, 7, 40, 25])
+
+
+def _electrons(seed, counts=COUNTS):
+    """Anisotropic electrons of unequal weights in the cells of ``counts``."""
+    rng = np.random.default_rng(seed)
+    count = int(np.sum(counts))
+    velocities = rng.normal(size=(3, count)) * np.array([[2e6], [1e6], [1e6]])
+    weights = rng.uniform(0.5, 1.5, count) * 1e12
+    return _cells(velocities, weights, counts, ELECTRON_MASS, -E)
+
+
+def _nu(cells):
+    """The NRL electron-electron rate of the cells of `_electrons` (1/s)."""
+    temperature = float(np.max(cells.temperature()))
+    density = float(np.max(cells.weight)) / 1e-6
+    return relaxation_rate(
+        -E, ELECTRON_MASS, temperature, -E, ELECTRON_MASS, density, temperature, LOG
+    )
+
+
+# Conservation and entropy ------------------------------------------------#
+
+
+@pytest.mark.parametrize("scheme", ["discrete_gradient", "midpoint"])
+def test_implicit_schemes_keep_momentum_and_energy_in_every_cell(scheme):
+    """Unequal weights, empty and single-marker cells: both kept to the solver tolerance."""
+    cells = _electrons(1)
+    momentum, energy = _momentum(cells), _energy(cells)
+    dt = 0.05 / _nu(cells)
+    for _ in range(5):
+        collide_intra(cells, dt, 1e-6, LOG, scheme=scheme, tolerance=1e-13)
+    scale = np.max(np.abs(momentum))
+    np.testing.assert_allclose(_momentum(cells), momentum, rtol=0, atol=1e-13 * scale)
+    np.testing.assert_allclose(_energy(cells), energy, rtol=1e-12)
+    # the collisions did something
+    assert np.max(np.abs(cells.velocities - _electrons(1).velocities)) > 1e3
+
+
+def test_explicit_step_keeps_momentum_and_energy_to_first_order():
+    """Momentum to round-off; the energy error falls with dt."""
+    errors = []
+    for fraction in (0.02, 0.01):
+        cells = _electrons(2)
+        momentum, energy = _momentum(cells), _energy(cells)
+        dt = fraction / _nu(cells)
+        for _ in range(round(0.04 / fraction)):
+            assert collide_intra(cells, dt, 1e-6, LOG, scheme="explicit") == 1
+        scale = np.max(np.abs(momentum))
+        np.testing.assert_allclose(
+            _momentum(cells), momentum, rtol=0, atol=1e-13 * scale
+        )
+        errors.append(np.max(np.abs(_energy(cells)[2:] / energy[2:] - 1.0)))
+    assert errors[1] < 0.7 * errors[0]
+
+
+def test_discrete_gradient_entropy_never_decreases():
+    """In every cell and every step, for a fixed Gaussian width."""
+    cells = _electrons(3)
+    dt = 0.02 / _nu(cells)
+    width = 4e5
+    previous = entropy(cells, width)
+    for _ in range(10):
+        collide_intra(cells, dt, 1e-6, LOG, width=width, tolerance=1e-13)
+        current = entropy(cells, width)
+        assert np.all(current - previous >= -1e-12 * np.abs(previous))
+        previous = current
+
+
+def test_inter_keeps_the_momentum_and_energy_of_both_species():
+    """Electrons and protons: the exchange between the species is exact per cell."""
+    rng = np.random.default_rng(4)
+    counts_a, counts_b = np.array([3, 0, 30, 12]), np.array([5, 4, 0, 20])
+    va = _maxwellian(rng, ELECTRON_MASS, 2.0, int(counts_a.sum()), drift=3e5)
+    vb = _maxwellian(rng, PROTON_MASS, 4.0, int(counts_b.sum()))
+    a = _cells(
+        va, rng.uniform(0.5, 1.5, va.shape[1]) * 1e12, counts_a, ELECTRON_MASS, -E
+    )
+    b = _cells(vb, rng.uniform(0.5, 1.5, vb.shape[1]) * 1e12, counts_b, PROTON_MASS, E)
+    momentum = _momentum(a) + _momentum(b)
+    energy = _energy(a) + _energy(b)
+    electrons_before = _energy(a).copy()
+    for _ in range(5):
+        collide_inter(a, b, 1e-11, 1e-6, LOG, tolerance=1e-13)
+    scale = np.max(np.abs(_momentum(a)))
+    np.testing.assert_allclose(
+        _momentum(a) + _momentum(b), momentum, rtol=0, atol=1e-12 * scale
+    )
+    np.testing.assert_allclose(_energy(a) + _energy(b), energy, rtol=1e-12)
+    # the species exchanged energy in the cells holding both
+    assert np.all(np.abs(_energy(a)[[0, 3]] / electrons_before[[0, 3]] - 1.0) > 1e-6)
+    np.testing.assert_array_equal(_energy(a)[1:3], electrons_before[1:3])
+
+
+# Rates ---------------------------------------------------------------#
+
+
+def test_coefficient_gives_the_nrl_isotropisation_rate_with_the_exact_score():
+    """With the score of the bi-Maxwellian itself, the drift is the NRL rate to 1 %."""
+    from plasmacoll.landau import _cell_coef, _drift
+
+    rng = np.random.default_rng(1)
+    count = 6000
+    variances = np.array([[2.0], [2.0], [1.0]]) * E / PROTON_MASS
+    velocities = rng.normal(size=(3, count)) * np.sqrt(variances)
+    cells = _cells(velocities, np.full(count, DENSITY / count), [count], PROTON_MASS, E)
+    coef = _cell_coef(cells, cells, 1.0, LOG, 0.01)
+    score = -velocities / variances / PROTON_MASS
+    acceleration = (
+        -coef[0]
+        / PROTON_MASS
+        * _drift(cells, cells, velocities, velocities, score, score, np.zeros(1))
+    )
+    rate = PROTON_MASS / E * 2.0 * np.mean(velocities[2] * acceleration[2])
+    assert rate == pytest.approx(
+        2.0 * _isotropisation_rate(1.0, 2.0, PROTON_MASS), rel=0.02
+    )
+
+
+def test_bi_maxwellian_isotropises_near_the_nrl_rate():
+    """``T_perp = 2 T_par`` with 10^3 markers per cell relaxes at 0.8 to 1.05 of the NRL rate."""
+    rng = np.random.default_rng(2)
+    per_cell, num_cells, steps = 1000, 4, 20
+    count = per_cell * num_cells
+    velocities = np.empty((3, count))
+    velocities[:2] = rng.normal(0.0, np.sqrt(2.0 * E / PROTON_MASS), (2, count))
+    velocities[2] = rng.normal(0.0, np.sqrt(E / PROTON_MASS), count)
+    cells = _cells(
+        velocities,
+        np.full(count, DENSITY * num_cells / count),
+        [per_cell] * num_cells,
+        PROTON_MASS,
+        E,
+    )
+    start_par = PROTON_MASS * np.mean(velocities[2] ** 2) / E
+    start_perp = PROTON_MASS * np.mean(velocities[:2] ** 2) / E
+    theory_par, theory_perp = start_par, start_perp
+    dt = 0.05 / _isotropisation_rate(1.0, 2.0, PROTON_MASS) / steps
+    for _ in range(steps):
+        change = (
+            dt
+            * _isotropisation_rate(theory_par, theory_perp, PROTON_MASS)
+            * (theory_perp - theory_par)
+        )
+        theory_par, theory_perp = theory_par + 2 * change, theory_perp - change
+        collide_intra(cells, dt, 1.0, LOG)
+    par = PROTON_MASS * np.mean(velocities[2] ** 2) / E
+    perp = PROTON_MASS * np.mean(velocities[:2] ** 2) / E
+    ratio = np.log((perp - par) / (start_perp - start_par)) / np.log(
+        (theory_perp - theory_par) / (start_perp - start_par)
+    )
+    assert 0.8 < ratio < 1.05
+
+
+def test_two_ion_species_exchange_energy_near_the_nrl_rate():
+    """Protons at 2 eV and ions of 4 proton masses at 1 eV, the first 10 % of the relaxation.
+
+    At 2000 markers per cell the regularised scores give 0.84 of the NRL exchange rate at
+    the start (0.90 at 8000), and this run about 0.75.
+    """
+    rng = np.random.default_rng(5)
+    per_cell, num_cells, steps = 2000, 2, 10
+    count = per_cell * num_cells
+    ma, mb = PROTON_MASS, 4 * PROTON_MASS
+    ta, tb = 2.0, 1.0
+    va, vb = _maxwellian(rng, ma, ta, count), _maxwellian(rng, mb, tb, count)
+    weights = np.full(count, DENSITY * num_cells / count)
+    a = _cells(va, weights, [per_cell] * num_cells, ma, E)
+    b = _cells(vb, weights, [per_cell] * num_cells, mb, E)
+    start = _temperature(va, ma) - _temperature(vb, mb)
+    nu = relaxation_rate(E, ma, ta, E, mb, DENSITY, tb, LOG) + relaxation_rate(
+        E, mb, tb, E, ma, DENSITY, ta, LOG
+    )
+    dt = 0.1 / nu / steps
+    for _ in range(steps):
+        collide_inter(a, b, dt, 1.0, LOG)
+    simulated = _temperature(va, ma) - _temperature(vb, mb)
+    ratio = np.log(simulated / start) / -0.1
+    assert 0.65 < ratio < 1.05
+
+
+def test_a_maxwellian_stays_maxwellian():
+    """An isotropic Maxwellian keeps its temperature per component."""
+    rng = np.random.default_rng(6)
+    count = 1500
+    velocities = _maxwellian(rng, PROTON_MASS, 1.0, count)
+    cells = _cells(velocities, np.full(count, DENSITY / count), [count], PROTON_MASS, E)
+    before = PROTON_MASS * np.mean(velocities**2, axis=1) / E
+    dt = 0.1 / relaxation_rate(E, PROTON_MASS, 1.0, E, PROTON_MASS, DENSITY, 1.0, LOG)
+    for _ in range(5):
+        collide_intra(cells, dt, 1.0, LOG)
+    after = PROTON_MASS * np.mean(velocities**2, axis=1) / E
+    np.testing.assert_allclose(after, before, rtol=0.03)
+
+
+def test_reduce_scales_the_rates_to_the_weights_of_all_ranks():
+    """Two identical ranks collide as one rank with twice the weights."""
+    rng = np.random.default_rng(9)
+    velocities = _maxwellian(rng, PROTON_MASS, 2.0, 400)
+    velocities[0, :200] *= 1.5
+    weights = np.full(400, 1e15)
+
+    def double(array):
+        array *= 2.0
+
+    shared = _cells(velocities.copy(), weights, [200, 200], PROTON_MASS, E, double)
+    alone = _cells(velocities.copy(), 2.0 * weights, [200, 200], PROTON_MASS, E)
+    collide_intra(shared, 1e-9, 1.0, LOG)
+    collide_intra(alone, 1e-9, 1.0, LOG)
+    np.testing.assert_allclose(
+        shared.velocities,
+        alone.velocities,
+        rtol=0,
+        atol=1e-12 * np.max(np.abs(velocities)),
+    )
+
+
+# Options and errors ----------------------------------------------------#
+
+
+def test_bandwidth_is_silverman_or_fixed():
+    """Silverman's width from the spread and count of every cell, or one fixed width."""
+    rng = np.random.default_rng(7)
+    velocities = _maxwellian(rng, PROTON_MASS, 1.0, 500)
+    cells = _cells(velocities, np.ones(500), [0, 500], PROTON_MASS, E)
+    sigma = np.sqrt(np.mean(np.var(velocities, axis=1)))
+    width = bandwidth(cells)
+    assert width[1] == pytest.approx(SILVERMAN * sigma * 500 ** (-1 / 7), rel=1e-12)
+    # the empty cell gets the floor
+    floor = np.sqrt(0.01 * E / PROTON_MASS)
+    assert width[0] == pytest.approx(SILVERMAN * floor)
+    np.testing.assert_array_equal(bandwidth(cells, 3e4), [3e4, 3e4])
+
+
+def test_landau_coefficient():
+    """``q_a^2 q_b^2 lnL / (8 pi eps0^2)``."""
+    value = landau_coefficient(E, 2 * E, 10.0)
+    expected = 4 * E**4 * 10.0 / (8 * np.pi * VACUUM_PERMITTIVITY**2)
+    assert value == pytest.approx(expected, rel=1e-14)
+
+
+def test_computed_coulomb_logarithm_and_widths_per_species():
+    """No Coulomb logarithm given: the NRL one per cell; a width pair for two species."""
+    rng = np.random.default_rng(8)
+    a = _cells(
+        _maxwellian(rng, ELECTRON_MASS, 2.0, 20),
+        np.full(20, 1e12),
+        [20],
+        ELECTRON_MASS,
+        -E,
+    )
+    b = _cells(
+        _maxwellian(rng, PROTON_MASS, 2.0, 20), np.full(20, 1e12), [20], PROTON_MASS, E
+    )
+    energy = _energy(a) + _energy(b)
+    collide_inter(a, b, 1e-10, 1e-6, width=(2e5, 5e3), tolerance=1e-13)
+    collide_intra(a, 1e-10, 1e-6)
+    np.testing.assert_allclose(_energy(a) + _energy(b), energy, rtol=1e-11)
+
+
+def test_errors_and_the_warning_of_a_step_that_does_not_converge():
+    """Two velocity components, different cells, an unknown scheme; too large a dt."""
+    cells = _electrons(10)
+    two = CellMarkers.from_sorted(
+        np.zeros((2, 3)), np.ones(3), np.zeros(3, dtype=np.int64), 1, ELECTRON_MASS, -E
+    )
+    with pytest.raises(ValueError, match="three velocity components"):
+        collide_intra(two, 1e-9, 1.0, LOG)
+    with pytest.raises(ValueError, match="same cells"):
+        collide_inter(cells, two, 1e-9, 1.0, LOG)
+    with pytest.raises(ValueError, match="scheme"):
+        collide_intra(cells, 1e-9, 1.0, LOG, scheme="leapfrog")
+    with pytest.warns(RuntimeWarning, match="did not converge"):
+        collide_intra(cells, 3.0 / _nu(cells), 1e-6, LOG, max_iterations=3)
+
+
+def test_a_light_beam_in_a_heavy_background_converges_and_slows_down():
+    """Beam markers of 1e-6 the background weight: no round-off stall, the NRL drag."""
+    import math
+
+    rng = np.random.default_rng(11)
+    num_cells, background_count, beam_count, steps = 2, 1000, 600, 10
+    speed = 2.0 * np.sqrt(2.0 * E / PROTON_MASS)
+    background = _maxwellian(rng, PROTON_MASS, 1.0, background_count)
+    beam = _maxwellian(rng, PROTON_MASS, 1.0, beam_count, drift=speed)
+    w_background = np.full(background_count, DENSITY * num_cells / background_count)
+    w_beam = np.full(beam_count, 1e-6 * DENSITY * num_cells / beam_count)
+    counts_bg = [background_count // num_cells] * num_cells
+    counts_beam = [beam_count // num_cells] * num_cells
+    a = _cells(beam, w_beam, counts_beam, PROTON_MASS, E)
+    b = _cells(background, w_background, counts_bg, PROTON_MASS, E)
+    erf = np.vectorize(math.erf)
+
+    def slowing_rate(v):
+        x = v**2 / (2.0 * E / PROTON_MASS)
+        psi = erf(np.sqrt(x)) - 2.0 * np.sqrt(x / np.pi) * np.exp(-x)
+        return (
+            2.0
+            * psi
+            * E**4
+            * LOG
+            * DENSITY
+            / (4.0 * np.pi * VACUUM_PERMITTIVITY**2 * PROTON_MASS**2 * v**3)
+        )
+
+    dt = 0.2 / slowing_rate(speed) / steps
+    momentum = _momentum(a) + _momentum(b)
+    expected = 0.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        for _ in range(steps):
+            speeds = np.sqrt(np.sum(beam**2, axis=0))
+            expected -= dt * np.mean(slowing_rate(speeds) * beam[0])
+            assert collide_inter(a, b, dt, 1.0, LOG) < 30
+    np.testing.assert_allclose(
+        _momentum(a) + _momentum(b),
+        momentum,
+        rtol=0,
+        atol=1e-12 * np.max(np.abs(momentum)),
+    )
+    ratio = (np.mean(beam[0]) - speed) / expected
+    assert 0.8 < ratio < 1.1

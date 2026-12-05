@@ -49,7 +49,10 @@ optionally in an electric field, for testing cross-section sets.
   the markers of plasma species with each other in every cell
   (Takizuka-Abe pairing, Nanbu or Takizuka-Abe scattering, unequal
   weights after Pérez et al., the NRL Coulomb logarithm per cell), with
-  compiled Pyccel and CUDA kernels.
+  compiled Pyccel and CUDA kernels. `plasmacoll.landau` takes the same
+  markers and collides them deterministically by a metriplectic particle
+  Landau operator: number, momentum and energy kept in every cell for
+  any weights, and an entropy that grows in every step.
 - **Validated:** a 0D reactor reproduces the closed-form relaxation,
   growth and decay rates of Maxwell-molecule gases, and the drift
   velocity and Wannier energy of a swarm in a field. The Boltzmann
