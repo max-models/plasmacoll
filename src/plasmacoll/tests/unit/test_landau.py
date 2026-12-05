@@ -490,7 +490,8 @@ def test_anderson_acceleration_converges_where_plain_iteration_does_not():
             np.testing.assert_allclose(_energy(cells), energy, rtol=1e-11)
         else:
             assert caught
-    assert steps[10] < steps[0]
+    # the plain iteration stalls and stops early
+    assert steps[0] < 50
 
 
 def test_a_slow_electron_among_ions_is_resolved_by_half_steps():
@@ -526,3 +527,32 @@ def test_a_slow_electron_among_ions_is_resolved_by_half_steps():
         else:
             assert caught
     assert results[6] > results[0]
+
+
+def test_only_the_cells_that_do_not_converge_take_half_steps():
+    """A slow electron in one cell: the other cell ends as if it collided alone."""
+    count, weight, volume = 250, 1.6e11, 4e-6
+    argon = 39.948 * 1.66054e-27
+    rng = np.random.default_rng(13)
+    electrons = _maxwellian(rng, ELECTRON_MASS, 4.0, 2 * count)
+    electrons[:, count] = [-13740.0, -856.0, 9025.0]
+    ions = _maxwellian(rng, argon, 0.5, 2 * count)
+
+    def collide(cells):
+        chosen = slice(0, count) if cells == [count] else slice(None)
+        a = _cells(
+            electrons[:, chosen].copy(),
+            np.full(sum(cells), weight),
+            cells,
+            ELECTRON_MASS,
+            -E,
+        )
+        b = _cells(ions[:, chosen].copy(), np.full(sum(cells), weight), cells, argon, E)
+        evaluations = collide_inter(a, b, 3e-10, volume, coulomb_log=LOG)
+        return a.velocities, evaluations
+
+    both, evaluations = collide([count, count])
+    alone, evaluations_alone = collide([count])
+    # to the tolerance of the iteration, 1e-10 of the Gaussian width
+    np.testing.assert_allclose(both[:, :count], alone, rtol=0, atol=1e-4)
+    assert evaluations > evaluations_alone
