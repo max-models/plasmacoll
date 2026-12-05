@@ -12,6 +12,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `YamamuraAngularYield` (Yamamura's angular dependence on any energy law), with the data of
   Cu, Ti, Cr and Al targets (`SPUTTER_TARGETS`, placeholder fits) and `sputter_yield`. The
   example "Sputtering".
+- `plasmacoll.sputtering`: energies and directions of sputtered atoms for particle codes:
+  the Thompson spectrum cut at `gamma E_i - U_s` (`thompson_pdf`, `sample_thompson`,
+  `thompson_mean_energy`), `cos^n` polar angles (`sample_cosine_power`,
+  `directions_about_normals`) and `SputterEmission.velocities`. `ReflectionYield`, the
+  particle and energy reflection coefficients of the projectile (placeholder fits).
 - `plasmacoll.decay`: unimolecular decay in flight, `parent -> ion + neutral`, for the
   cluster ions of ionic-liquid electrospray beams. `Decay` has a first-order rate
   `k(E) = exp(gamma |E| / T) / tau` (field-enhanced breakup), `survival`, `depth` and
