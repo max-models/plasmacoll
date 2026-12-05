@@ -9,6 +9,8 @@ bi-Maxwellian), so the rate tests allow 20 %.
 
 from __future__ import annotations
 
+import warnings
+
 import cunumpy as xp
 import numpy as np
 import pytest
@@ -216,7 +218,7 @@ def test_coefficient_gives_the_nrl_isotropisation_rate_with_the_exact_score():
     acceleration = (
         -coef[0]
         / PROTON_MASS
-        * _drift(cells, cells, velocities, velocities, score, score)
+        * _drift(cells, cells, velocities, velocities, score, score, np.zeros(1))
     )
     rate = PROTON_MASS / E * 2.0 * np.mean(velocities[2] * acceleration[2])
     assert rate == pytest.approx(
@@ -379,3 +381,51 @@ def test_errors_and_the_warning_of_a_step_that_does_not_converge():
         collide_intra(cells, 1e-9, 1.0, LOG, scheme="leapfrog")
     with pytest.warns(RuntimeWarning, match="did not converge"):
         collide_intra(cells, 3.0 / _nu(cells), 1e-6, LOG, max_iterations=3)
+
+
+def test_a_light_beam_in_a_heavy_background_converges_and_slows_down():
+    """Beam markers of 1e-6 the background weight: no round-off stall, the NRL drag."""
+    import math
+
+    rng = np.random.default_rng(11)
+    num_cells, background_count, beam_count, steps = 2, 1000, 600, 10
+    speed = 2.0 * np.sqrt(2.0 * E / PROTON_MASS)
+    background = _maxwellian(rng, PROTON_MASS, 1.0, background_count)
+    beam = _maxwellian(rng, PROTON_MASS, 1.0, beam_count, drift=speed)
+    w_background = np.full(background_count, DENSITY * num_cells / background_count)
+    w_beam = np.full(beam_count, 1e-6 * DENSITY * num_cells / beam_count)
+    counts_bg = [background_count // num_cells] * num_cells
+    counts_beam = [beam_count // num_cells] * num_cells
+    a = _cells(beam, w_beam, counts_beam, PROTON_MASS, E)
+    b = _cells(background, w_background, counts_bg, PROTON_MASS, E)
+    erf = np.vectorize(math.erf)
+
+    def slowing_rate(v):
+        x = v**2 / (2.0 * E / PROTON_MASS)
+        psi = erf(np.sqrt(x)) - 2.0 * np.sqrt(x / np.pi) * np.exp(-x)
+        return (
+            2.0
+            * psi
+            * E**4
+            * LOG
+            * DENSITY
+            / (4.0 * np.pi * VACUUM_PERMITTIVITY**2 * PROTON_MASS**2 * v**3)
+        )
+
+    dt = 0.2 / slowing_rate(speed) / steps
+    momentum = _momentum(a) + _momentum(b)
+    expected = 0.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        for _ in range(steps):
+            speeds = np.sqrt(np.sum(beam**2, axis=0))
+            expected -= dt * np.mean(slowing_rate(speeds) * beam[0])
+            assert collide_inter(a, b, dt, 1.0, LOG) < 30
+    np.testing.assert_allclose(
+        _momentum(a) + _momentum(b),
+        momentum,
+        rtol=0,
+        atol=1e-12 * np.max(np.abs(momentum)),
+    )
+    ratio = (np.mean(beam[0]) - speed) / expected
+    assert 0.8 < ratio < 1.1

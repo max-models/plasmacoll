@@ -38,6 +38,8 @@ def _case(seed):
         "inv": rng.uniform(0.2, 2.0, len(COUNTS_A)),
         "ga": rng.normal(size=(3, na)),
         "gb": rng.normal(size=(3, nb)),
+        # softened in some cells, the bare tensor in the others
+        "soft": np.where(np.arange(len(COUNTS_A)) % 2 == 0, 0.0, 0.05),
     }
 
 
@@ -74,6 +76,7 @@ def _kernels(case, implementation):
             case["wa"],
             case["ga"],
             case["ga"],
+            case["soft"],
             intra,
         )
         DRIFT(
@@ -84,6 +87,7 @@ def _kernels(case, implementation):
             case["wb"],
             case["ga"],
             case["gb"],
+            case["soft"],
             inter,
         )
     return density, score, intra, inter
@@ -111,6 +115,7 @@ def test_drift_is_antisymmetric_in_a_cell_and_orthogonal_to_the_velocities():
             case["wa"],
             score,
             score,
+            case["soft"],
             intra,
         )
     keys, w = case["keys_a"], case["wa"]
@@ -140,6 +145,7 @@ def test_landau_kernels_cuda_arithmetic_matches_cpu(tmp_path):
         "inv": case["inv"],
         "ga": case["ga"],
         "gb": case["gb"],
+        "soft": case["soft"],
         "density": expected[0].copy(),
         "out1": np.zeros(na),
         "out3": np.zeros((3, na)),
@@ -155,6 +161,7 @@ def test_landau_kernels_cuda_arithmetic_matches_cpu(tmp_path):
         "inv": 1,
         "ga": 2,
         "gb": 2,
+        "soft": 1,
         "density": 1,
         "out1": 1,
         "out3": 2,
@@ -177,14 +184,14 @@ def test_landau_kernels_cuda_arithmetic_matches_cpu(tmp_path):
         "intra": (
             DRIFT,
             "landau_drift(keys_a_view, start_a_view, va_view, va_view, wa_view, "
-            "ga_view, ga_view, out3_view)",
+            "ga_view, ga_view, soft_view, out3_view)",
             "out3",
             expected[2],
         ),
         "inter": (
             DRIFT,
             "landau_drift(keys_a_view, start_b_view, va_view, vb_view, wb_view, "
-            "ga_view, gb_view, out3_view)",
+            "ga_view, gb_view, soft_view, out3_view)",
             "out3",
             expected[3],
         ),

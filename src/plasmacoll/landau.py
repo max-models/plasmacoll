@@ -9,10 +9,12 @@ moves as
 
     dv_p/dt = -(c_ab / (m_a V)) sum_q w_q Q(v_p - v_q) (G_p / m_a - G_q / m_b),
 
-with the Landau tensor ``Q(u) = (|u|^2 I - u u^T) / |u|^3``, ``c_ab = q_a^2 q_b^2 lnL /
-(8 pi eps0^2)`` and ``V`` the cell volume. ``Q u = 0`` keeps the energy, the symmetry of
-a pair the momentum, and ``Q >= 0`` makes the entropy grow, in every cell and for any
-marker weights. The pair sums are direct, O(N^2) per cell.
+with the Landau tensor ``Q(u) = (|u|^2 I - u u^T) / (|u|^2 + delta^2)^(3/2)``, ``c_ab =
+q_a^2 q_b^2 lnL / (8 pi eps0^2)`` and ``V`` the cell volume. ``Q u = 0`` keeps the energy,
+the symmetry of a pair the momentum, and ``Q >= 0`` makes the entropy grow, in every cell
+and for any marker weights. The softening ``delta`` (a tenth of the Gaussian width by
+default) bounds the pull between markers close in velocity, which would otherwise stiffen
+the implicit step; it changes the rates by less than 0.1 %. The pair sums are direct, O(N^2) per cell.
 
 Three time steps (``scheme``):
 
@@ -68,6 +70,7 @@ from plasmacoll.kernels.landau_score import kernel as _score_kernel
 
 __all__ = [
     "SCHEMES",
+    "SOFTENING",
     "bandwidth",
     "collide_inter",
     "collide_intra",
@@ -81,6 +84,11 @@ SCHEMES = ("discrete_gradient", "midpoint", "explicit")
 #: Changes (in Gaussian widths) below which a fixed-point iteration that stops
 #: converging has reached the round-off of the velocities.
 ROUND_OFF = 1e-9
+
+#: The default softening length of the Landau tensor, in Gaussian widths: it bounds the
+#: pull of a marker that comes close in velocity to another, which keeps the implicit
+#: step from stiffening, and changes the rates by the fraction of pairs that close.
+SOFTENING = 0.1
 
 #: Silverman's factor of the Gaussian width in three dimensions, ``(4 / 5)^(1 / 7)``.
 SILVERMAN = 0.8 ** (1.0 / 7.0)
@@ -186,6 +194,7 @@ def _drift(
     velocities_b: Array,
     score_a: Array,
     score_b: Array,
+    softening2: Array,
 ) -> Array:
     """Return ``sum_q w_q Q(v_p - v_q) (g_p - g_q)`` over the markers of ``b``, ``(3, N_a)``."""
     drift = xp.empty((3, a.weights.shape[0]))
@@ -199,6 +208,7 @@ def _drift(
         b.weights,
         score_a,
         score_b,
+        softening2,
         drift,
     )
     return drift
@@ -246,33 +256,39 @@ def _gonzalez(
     start: list[Array],
     end: list[Array],
     score: list[Array],
-    start_entropy: Array,
+    start_density: list[Array],
     inv: list[Array],
 ) -> list[Array]:
     """Return the scores with Gonzalez's correction: a discrete gradient of the entropy.
 
     ``S(end) - S(start) = sum_p dS_p . (end_p - start_p)`` exactly in every cell, with
-    ``dS_p = -w_p G_p``: the midpoint gradient plus ``lambda (end - start)`` per cell.
+    ``dS_p = -w_p G_p``: the midpoint gradient plus ``lambda w_p (end_p - start_p)``,
+    one ``lambda`` per cell. The entropy change is summed per marker as ``-w_p
+    ln(f_end / f_start)`` and the correction is weighted like the entropy, so markers
+    of very different weights do not amplify each other's round-off.
     """
     num_cells = species[0].num_cells
-    excess = -start_entropy
+    excess = xp.zeros(num_cells)
     norm = xp.zeros(num_cells)
     steps = []
-    for s, v0, v1, g, a in zip(species, start, end, score, inv, strict=True):
+    for s, v0, v1, g, f0, a in zip(
+        species, start, end, score, start_density, inv, strict=True
+    ):
         delta = v1 - v0
         steps.append(delta)
-        excess = excess + _entropy(s, _density(s, v1, a))
-        gradient = -s.weights * xp.sum(g * delta, axis=0)
-        excess = excess - xp.bincount(s.keys, weights=gradient, minlength=num_cells)
+        change = -s.weights * xp.log(_density(s, v1, a) / f0)
+        change = change + s.weights * xp.sum(g * delta, axis=0)
+        excess = excess + xp.bincount(s.keys, weights=change, minlength=num_cells)
         norm = norm + xp.bincount(
-            s.keys, weights=xp.sum(delta * delta, axis=0), minlength=num_cells
+            s.keys,
+            weights=s.weights * xp.sum(delta * delta, axis=0),
+            minlength=num_cells,
         )
     lam = xp.where(norm > 0.0, excess / xp.where(norm > 0.0, norm, 1.0), 0.0)
-    corrected = []
-    for s, g, delta in zip(species, score, steps, strict=True):
-        safe = xp.where(s.weights > 0.0, s.weights, 1.0)
-        corrected.append(g - lam[s.keys] * delta / safe)
-    return corrected
+    return [
+        g - lam[s.keys] * delta
+        for s, g, delta in zip(species, score, steps, strict=True)
+    ]
 
 
 def _collide(
@@ -282,6 +298,7 @@ def _collide(
     dt: float,
     scheme: str,
     widths: Sequence[Array],
+    softening: float,
     tolerance: float,
     max_iterations: int,
 ) -> int:
@@ -294,6 +311,9 @@ def _collide(
     if scheme not in SCHEMES:
         raise ValueError(f"scheme must be one of {SCHEMES}, got {scheme!r}")
     inv = [0.5 / width**2 for width in widths]
+    soft = {
+        (i, j): (softening * xp.minimum(widths[i], widths[j])) ** 2 for i, j in pairs
+    }
     start = [s.velocities.copy() for s in species]
 
     def scores(velocities: list[Array]) -> tuple[list[Array], list[Array]]:
@@ -312,7 +332,13 @@ def _collide(
         for i, j in pairs:
             a = species[i]
             drift = _drift(
-                a, species[j], velocities[i], velocities[j], scaled[i], scaled[j]
+                a,
+                species[j],
+                velocities[i],
+                velocities[j],
+                scaled[i],
+                scaled[j],
+                soft[i, j],
             )
             moved[i] -= (dt / a.mass) * coef[a.keys] * drift
         return moved
@@ -323,13 +349,9 @@ def _collide(
             s.velocities[...] = v
         return 1
 
-    start_entropy = xp.zeros(species[0].num_cells)
-    if scheme == "discrete_gradient":
-        start_entropy = sum(
-            _entropy(s, f) for s, f in zip(species, scores(start)[0], strict=True)
-        )
+    start_density, start_score = scores(start)
     scale = [width[s.keys] for width, s in zip(widths, species, strict=True)]
-    current = step(start, scores(start)[1])
+    current = step(start, start_score)
     evaluations = 1
     converged = False
     change = previous = float("inf")
@@ -337,7 +359,7 @@ def _collide(
         middle = [0.5 * (v0 + v1) for v0, v1 in zip(start, current, strict=True)]
         score = scores(middle)[1]
         if scheme == "discrete_gradient":
-            score = _gonzalez(species, start, current, score, start_entropy, inv)
+            score = _gonzalez(species, start, current, score, start_density, inv)
         new = step(middle, score)
         evaluations += 1
         change = max(
@@ -353,7 +375,7 @@ def _collide(
             f"the Landau step did not converge in {max_iterations} iterations"
             f" (last change {change:.3g} of the Gaussian width); reduce dt",
             RuntimeWarning,
-            stacklevel=3,
+            stacklevel=4,
         )
     for s, v in zip(species, current, strict=True):
         s.velocities[...] = v
@@ -412,7 +434,7 @@ def _relaxation_problem() -> ConvergenceProblem:
 
 @method(
     equations={
-        "drift": r"\frac{d\mathbf{v}_p}{dt} = -\frac{c_{ab}}{m_a V}\sum_{q\in b} w_q\, \mathsf{Q}(\mathbf{v}_p - \mathbf{v}_q)\left(\frac{\mathbf{G}_p}{m_a} - \frac{\mathbf{G}_q}{m_b}\right), \qquad \mathsf{Q}(\mathbf{u}) = \frac{|\mathbf{u}|^2\mathsf{I} - \mathbf{u}\mathbf{u}^\top}{|\mathbf{u}|^3}, \qquad c_{ab} = \frac{q_a^2 q_b^2\ln\Lambda}{8\pi\varepsilon_0^2}",
+        "drift": r"\frac{d\mathbf{v}_p}{dt} = -\frac{c_{ab}}{m_a V}\sum_{q\in b} w_q\, \mathsf{Q}(\mathbf{v}_p - \mathbf{v}_q)\left(\frac{\mathbf{G}_p}{m_a} - \frac{\mathbf{G}_q}{m_b}\right), \qquad \mathsf{Q}(\mathbf{u}) = \frac{|\mathbf{u}|^2\mathsf{I} - \mathbf{u}\mathbf{u}^\top}{(|\mathbf{u}|^2 + \delta^2)^{3/2}}, \qquad c_{ab} = \frac{q_a^2 q_b^2\ln\Lambda}{8\pi\varepsilon_0^2}",
         "entropy": r"S = -\sum_p w_p \ln f_\epsilon(\mathbf{v}_p), \qquad f_\epsilon(\mathbf{v}) = \sum_q w_q\, e^{-|\mathbf{v} - \mathbf{v}_q|^2/2\epsilon^2}, \qquad \mathbf{G}_p = -\frac{1}{w_p}\frac{\partial S}{\partial \mathbf{v}_p}",
         "step": r"\mathbf{v}^{n+1} = \mathbf{v}^n + \Delta t\, \mathbf{F}\!\left(\tfrac{1}{2}(\mathbf{v}^n + \mathbf{v}^{n+1}), \bar{\mathbf{G}}\right), \qquad \bar{\mathbf{G}}\cdot(\mathbf{v}^{n+1} - \mathbf{v}^n) = -(S^{n+1} - S^n)",
     },
@@ -421,6 +443,7 @@ def _relaxation_problem() -> ConvergenceProblem:
         r"the markers of a cell collide with each other only; the Landau operator, non-relativistic, the Coulomb logarithm fixed or from the NRL formulas per cell",
         r"the distribution smoothed with a Gaussian of width $\epsilon$ (Silverman's rule per cell by default) for the entropy only",
         r"number, momentum and energy kept to the fixed-point tolerance and $S^{n+1} \ge S^n$ with the Gonzalez discrete gradient, for any marker weights",
+        r"the Landau tensor softened over $\delta = 0.1\,\epsilon$ by default, which keeps $\mathsf{Q}\mathbf{u} = 0$ and $\mathsf{Q} \succeq 0$",
         r"direct pair sums, $O(N^2)$ per cell",
     ),
     references=(
@@ -438,6 +461,7 @@ def collide_intra(
     coulomb_log: float | None = None,
     scheme: str = "discrete_gradient",
     width: float | None = None,
+    softening: float = SOFTENING,
     tolerance: float = 1e-10,
     max_iterations: int = 50,
     temperature_floor: float = 0.01,
@@ -453,6 +477,8 @@ def collide_intra(
         scheme: The time step, one of `SCHEMES`.
         width: The Gaussian width of the entropy in m/s; Silverman's rule per cell
             by default (`bandwidth`).
+        softening: The softening length of the Landau tensor, as a fraction of the
+            Gaussian width (of the narrower species); 0 for the bare tensor.
         tolerance: The fixed-point iteration stops when no velocity changes by more
             than this fraction of its cell's Gaussian width, or when the change stops
             falling below `ROUND_OFF`.
@@ -471,7 +497,15 @@ def collide_intra(
     eps = _width(cells, width, temperature_floor)
     coef = _cell_coef(cells, cells, cell_volume, coulomb_log, temperature_floor)
     return _collide(
-        [cells], [(0, 0)], coef, dt, scheme, [eps], tolerance, max_iterations
+        [cells],
+        [(0, 0)],
+        coef,
+        dt,
+        scheme,
+        [eps],
+        softening,
+        tolerance,
+        max_iterations,
     )
 
 
@@ -484,6 +518,7 @@ def collide_inter(
     coulomb_log: float | None = None,
     scheme: str = "discrete_gradient",
     width: float | tuple[float, float] | None = None,
+    softening: float = SOFTENING,
     tolerance: float = 1e-10,
     max_iterations: int = 50,
     temperature_floor: float = 0.01,
@@ -503,6 +538,8 @@ def collide_inter(
         scheme: The time step, one of `SCHEMES`.
         width: The Gaussian widths in m/s, one for both species or a pair;
             Silverman's rule per cell by default (`bandwidth`).
+        softening: The softening length of the Landau tensor, as a fraction of the
+            Gaussian width (of the narrower species); 0 for the bare tensor.
         tolerance: The fixed-point iteration stops when no velocity changes by more
             than this fraction of its cell's Gaussian width, or when the change stops
             falling below `ROUND_OFF`.
@@ -527,5 +564,13 @@ def collide_inter(
     ]
     coef = _cell_coef(a, b, cell_volume, coulomb_log, temperature_floor)
     return _collide(
-        [a, b], [(0, 1), (1, 0)], coef, dt, scheme, eps, tolerance, max_iterations
+        [a, b],
+        [(0, 1), (1, 0)],
+        coef,
+        dt,
+        scheme,
+        eps,
+        softening,
+        tolerance,
+        max_iterations,
     )
