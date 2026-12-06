@@ -6,6 +6,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `plasmacoll.dsmc`: direct simulation Monte Carlo collisions of neutral markers per cell
+  (`collide_intra`, `collide_inter` on `CellMarkers`): Bird's no-time-counter selection with
+  an exact per-cell bound of `sigma g`, VHS and VSS cross sections (`Molecule`, `ARGON`,
+  `COPPER`), pair scattering that keeps momentum and energy, unequal weights as in the Coulomb
+  collisions, and the VHS/VSS transport coefficients (`viscosity`, `thermal_conductivity`,
+  `collision_rate_coefficient`, `mean_free_path`). Compiled kernels `dsmc_count`,
+  `dsmc_collide_intra`, `dsmc_collide_inter` (Pyccel, NumPy, CUDA) and the example "DSMC
+  collisions".
 - Sputter yields in `plasmacoll.surfaces`, as surface yields of the energy and the incidence
   cosine: `PowerLawYield`, `BohdanskyYield` and `potential_emission_yield` (moved from
   `carafe.sputtering`), `YamamuraTawaraYield` (Yamamura and Tawara 1996) and

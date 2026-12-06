@@ -23,6 +23,7 @@ src/plasmacoll/
   rates.py               rate_coefficient, RateTable, eedf_rate_coefficient
   boltzmann.py           solve_eedf, swarm_table (two-term Boltzmann, Hagelaar-Pitchford)
   coulomb.py             CellMarkers, collide_intra, collide_inter, coulomb_logarithm
+  dsmc.py                DSMC (NTC, VHS/VSS) of neutral markers per cell; Molecule, ARGON
   units.py               astropy Quantities/strings in, plain SI/eV floats out
   constants.py           CODATA 2018 constants, kelvin_to_ev, ev_to_kelvin
   -- process sets and fits --
@@ -55,8 +56,12 @@ src/plasmacoll/
     coulomb_collide_intra/ Coulomb pairs within a species: _pyccel.py, _numpy.py, _cuda.cu
     coulomb_collide_inter/ Coulomb pairs between species:  _pyccel.py, _numpy.py, _cuda.cu
     coulomb_pair.cuh       pair scattering shared by the two Coulomb CUDA kernels
+    dsmc_count/            NTC candidates and sigma-g bound per cell: _pyccel, _numpy, _cuda
+    dsmc_collide_intra/    DSMC pairs within a species:  _pyccel.py, _numpy.py, _cuda.cu
+    dsmc_collide_inter/    DSMC pairs between species:   _pyccel.py, _numpy.py, _cuda.cu
+    dsmc_pair.cuh          VSS pair scattering shared by the two DSMC CUDA kernels
   tests/unit/            pytest suite (test_<module>.py), data/lokib_reference.json
-tutorials/               01_getting_started ... 12_cluster_fragmentation (.ipynb)
+tutorials/               01_getting_started ... 18_dsmc_collisions (.ipynb)
 docs/                    Astro/Starlight site: guides, numerics (method cards), examples
 docs/src/components/plasmacoll_demo.py   the in-browser (Pyodide) live demo
 rules/                   GitHub branch rulesets (JSON)
@@ -88,6 +93,7 @@ file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_ref
 | `swarm_table`, `SwarmTable` | `boltzmann.py` | Sweep of E/N tabulated against mean energy; `interpolate`, `rate_table` |
 | `rate_coefficient`, `RateTable`, `eedf_rate_coefficient` | `rates.py` | Maxwellian `<sigma g>`; `RateTable.from_cross_section`, `RateTable.arrhenius`; rate over a given EEDF |
 | `CellMarkers`, `collide_intra`, `collide_inter` | `coulomb.py` | Coulomb collisions per cell: `CellMarkers.from_sorted(velocities, weights, keys, num_cells, mass, charge, reduce)`; `coulomb_logarithm`, `relaxation_rate` |
+| `Molecule`, `collide_intra`, `collide_inter` (dsmc) | `dsmc.py` | Neutral-neutral DSMC per cell on `CellMarkers` (charge unused): `collide_intra(cells, molecule, dt, cell_volume, rng)` returns collisions per cell; `viscosity`, `thermal_conductivity`, `collision_rate_coefficient`, `mean_free_path` |
 | `ChargeStateTransitions`, `charge_state_fractions`, `stripping_processes` | `charge_states.py` | Beam charge-state ODE along a path, and the same data as MCC `stripping` processes |
 | `BeamGasReactions`, `hydrogen_beam_on_h2` | `beam_gas.py` | Beam-line reaction set; `transitions(energy)`, `processes(...)` |
 | `FusionReaction`, `FUSION_REACTIONS` | `fusion.py` | `sigma`, `reactivity`, `beam_reactivity`, `cross_section` |
@@ -139,7 +145,8 @@ file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_ref
 
 **picnic** wraps its particle collections as `MarkerSet` views and calls
 `MonteCarloCollisions.collide_species` (`picnic/collisions/particles.py`), uses
-`plasmacoll.coulomb` for Coulomb collisions (`picnic/collisions/coulomb.py`), the process
+`plasmacoll.coulomb` for Coulomb collisions (`picnic/collisions/coulomb.py`),
+`plasmacoll.dsmc` for neutral markers (`picnic/collisions/dsmc.py`), the process
 sets (`argon`, `janev`, `hydrogen_elastic`, `hydrogen_beam_on_h2`), `surfaces`, `decay`
 (`EMI_BF4`), `DynamicProfile`, and `plasmacoll.units` for its parameter files. **carafe**
 (`carafe/reactions.py`) builds reaction rates from `CollisionProcess`, `CrossSection` and
@@ -171,6 +178,8 @@ sets (`argon`, `janev`, `hydrogen_elastic`, `hydrogen_beam_on_h2`), `surfaces`, 
 - Maxwellian rates / tables -> `rates.py`.
 - Coulomb collisions, Coulomb logarithm, MPI-summed cell moments -> `coulomb.py` and
   `kernels/coulomb_collide_*`, `kernels/coulomb_pair.cuh`.
+- Neutral-neutral collisions (DSMC), VHS/VSS transport coefficients -> `dsmc.py` and
+  `kernels/dsmc_*`, `kernels/dsmc_pair.cuh`.
 - Beam charge states, stripping -> `charge_states.py`, `beam_gas.py`.
 - Surface yields used by picnic -> `surfaces.py`.
 - Unit parsing ("10 Td", "300 K") -> `units.py` (`to_unit`, `parse_quantity`,
