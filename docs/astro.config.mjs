@@ -28,6 +28,7 @@ export default defineDocs({
 			'plasmacoll.hydrogen_elastic': 'Elastic e + H, H₂',
 			'plasmacoll.secondaries': 'Secondary electrons',
 			'plasmacoll.surfaces': 'Surface yields',
+			'plasmacoll.sputtering': 'Sputtered atoms',
 			'plasmacoll.argon': 'Argon',
 			'plasmacoll.metals': 'Metals',
 			'plasmacoll.caesium': 'Caesium',

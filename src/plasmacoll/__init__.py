@@ -109,11 +109,13 @@ from plasmacoll.process import CollisionProcess
 from plasmacoll.rates import RateTable, eedf_rate_coefficient, rate_coefficient
 from plasmacoll.reactor import ReactorHistory, ReactorState, ZeroDReactor
 from plasmacoll.secondaries import RUDD_H2, RuddIonization, RuddShell
+from plasmacoll.sputtering import SputterEmission, sputter_emission
 from plasmacoll.surfaces import (
     SPUTTER_TARGETS,
     BohdanskyYield,
     ConstantYield,
     PowerLawYield,
+    ReflectionYield,
     SputterTarget,
     SurfaceYield,
     TabulatedYield,
@@ -121,6 +123,7 @@ from plasmacoll.surfaces import (
     YamamuraAngularYield,
     YamamuraTawaraYield,
     potential_emission_yield,
+    reflection_yield,
     sputter_yield,
     surface_yield,
 )
@@ -145,6 +148,7 @@ __all__ = [
     "IonicLiquid",
     "FUSION_REACTIONS",
     "PowerLawYield",
+    "ReflectionYield",
     "RUDD_H2",
     "BeamGasReaction",
     "BeamGasReactions",
@@ -174,6 +178,7 @@ __all__ = [
     "RuddIonization",
     "RuddShell",
     "SPUTTER_TARGETS",
+    "SputterEmission",
     "SputterTarget",
     "SurfaceYield",
     "SwarmTable",
@@ -205,6 +210,7 @@ __all__ = [
     "merge_markers",
     "metal_ionization_cross_section",
     "potential_emission_yield",
+    "reflection_yield",
     "proton_hydrogen_charge_exchange",
     "proton_hydrogen_charge_exchange_table",
     "proton_hydrogen_processes",
@@ -214,6 +220,7 @@ __all__ = [
     "scattering_cosine",
     "solve_eedf",
     "split_markers",
+    "sputter_emission",
     "sputter_yield",
     "stripping_processes",
     "surface_yield",
