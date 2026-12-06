@@ -27,7 +27,8 @@ src/plasmacoll/
   constants.py           CODATA 2018 constants, kelvin_to_ev, ev_to_kelvin
   -- process sets and fits --
   argon.py               e + Ar from a user LXCat file; Phelps Ar+ + Ar fits
-  metals.py              Lotz ionization for Cu, Ti and their ions
+  metals.py              Lotz ionization for Cu, Ti and their ions; metal_collision_set
+                         (Cu: excitation, elastic, VHS in Ar, Penning, charge exchange)
   janev.py               Janev-Reiter-Samm (2003) H2 / H- fits (JANEV_FITS)
   atomic_hydrogen.py     e + H(n) excitation/ionization (Janev; Johnson 1972)
   hydrogen_elastic.py    Park et al. (2022) elastic e + H, e + H2 (ELASTIC_FITS)

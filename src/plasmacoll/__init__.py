@@ -102,7 +102,9 @@ from plasmacoll.mcc import (
 from plasmacoll.metals import (
     LotzSubshell,
     lotz_cross_section,
+    metal_collision_set,
     metal_ionization_cross_section,
+    vhs_cross_section,
 )
 from plasmacoll.population import merge_markers, split_markers
 from plasmacoll.process import CollisionProcess
@@ -208,6 +210,7 @@ __all__ = [
     "lotz_cross_section",
     "make_rng",
     "merge_markers",
+    "metal_collision_set",
     "metal_ionization_cross_section",
     "potential_emission_yield",
     "reflection_yield",
@@ -225,4 +228,5 @@ __all__ = [
     "stripping_processes",
     "surface_yield",
     "swarm_table",
+    "vhs_cross_section",
 ]

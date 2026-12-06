@@ -17,6 +17,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `thompson_mean_energy`), `cos^n` polar angles (`sample_cosine_power`,
   `directions_about_normals`) and `SputterEmission.velocities`. `ReflectionYield`, the
   particle and energy reflection coefficients of the projectile (placeholder fits).
+- `plasmacoll.metals.metal_collision_set`: the collisions of a sputtered metal (Cu) as Monte
+  Carlo processes by incident species: electron momentum transfer and lumped excitation
+  (`drawin_cross_section`), ionization of the atom and the ion, thermalization in argon
+  (`vhs_cross_section`), Penning ionization by Ar*, Ar+ + M charge transfer and resonant
+  M+ + M charge exchange (placeholder data). The example "Metal collisions".
 - `plasmacoll.decay`: unimolecular decay in flight, `parent -> ion + neutral`, for the
   cluster ions of ionic-liquid electrospray beams. `Decay` has a first-order rate
   `k(E) = exp(gamma |E| / T) / tau` (field-enhanced breakup), `survival`, `depth` and
