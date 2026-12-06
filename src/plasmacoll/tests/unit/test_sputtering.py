@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from scipy import integrate
 
 from plasmacoll import (
     ReflectionYield,
@@ -24,6 +23,25 @@ from plasmacoll.sputtering import (
 U_CU = 3.49
 
 
+def _integrate(function, upper: float) -> float:
+    """Integrate over energies in [0, upper] by composite Gauss-Legendre quadrature.
+
+    A finite range is split into geometrically growing intervals; an infinite one is mapped
+    to x = E / (E + U_s) in [0, 1).
+    """
+    nodes, weights = np.polynomial.legendre.leggauss(40)
+    if np.isfinite(upper):
+        edges = np.concatenate([[0.0], np.geomspace(1e-6 * upper, upper, 80)])
+        total = 0.0
+        for low, high in zip(edges[:-1], edges[1:], strict=True):
+            energy = 0.5 * (high - low) * nodes + 0.5 * (high + low)
+            total += 0.5 * (high - low) * np.sum(weights * function(energy))
+        return float(total)
+    x = 0.5 * nodes + 0.5
+    energy = U_CU * x / (1 - x)
+    return float(0.5 * np.sum(weights * function(energy) * U_CU / (1 - x) ** 2))
+
+
 def test_the_cutoff_is_the_head_on_transfer_less_the_binding() -> None:
     """Lambda = gamma E - U_s; equal masses transfer all the energy."""
     assert max_transferred_energy(500.0, 63.5, 63.5, U_CU) == pytest.approx(
@@ -38,9 +56,7 @@ def test_the_cutoff_is_the_head_on_transfer_less_the_binding() -> None:
 @pytest.mark.parametrize("cutoff", [20.0, 400.0, np.inf])
 def test_the_thompson_pdf_is_normalised(cutoff) -> None:
     """The density integrates to one, also without a cutoff."""
-    total, _ = integrate.quad(
-        lambda e: thompson_pdf(e, U_CU, cutoff), 0.0, cutoff, limit=200
-    )
+    total = _integrate(lambda e: thompson_pdf(e, U_CU, cutoff), cutoff)
     assert total == pytest.approx(1.0, rel=1e-6)
     assert thompson_pdf(-1.0, U_CU, cutoff) == 0.0
     if np.isfinite(cutoff):
@@ -62,9 +78,7 @@ def test_the_thompson_pdf_vanishes_without_a_cutoff_above_zero() -> None:
 def test_the_analytic_mean_energy_matches_the_integral() -> None:
     """<E> of the cut spectrum against quadrature."""
     for cutoff in (10.0, 300.0, 3000.0):
-        mean, _ = integrate.quad(
-            lambda e, c=cutoff: e * thompson_pdf(e, U_CU, c), 0.0, cutoff, limit=200
-        )
+        mean = _integrate(lambda e, c=cutoff: e * thompson_pdf(e, U_CU, c), cutoff)
         assert thompson_mean_energy(U_CU, cutoff) == pytest.approx(mean, rel=1e-8)
 
 
@@ -76,9 +90,7 @@ def test_the_samples_follow_the_spectrum() -> None:
     assert energy.max() <= cutoff and energy.min() >= 0.0
     mean = float(thompson_mean_energy(U_CU, cutoff))
     # the spectrum is heavy-tailed: compare with the standard error of the mean
-    second, _ = integrate.quad(
-        lambda e: e**2 * thompson_pdf(e, U_CU, cutoff), 0.0, cutoff, limit=200
-    )
+    second = _integrate(lambda e: e**2 * thompson_pdf(e, U_CU, cutoff), cutoff)
     error = np.sqrt((second - mean**2) / energy.size)
     assert energy.mean() == pytest.approx(mean, abs=5 * error)
     # median of the cut spectrum: F(E) = F(Lambda) / 2
