@@ -67,9 +67,12 @@ The fits are cards too, with their sources and ranges of validity:
 [hydrogen atoms](/plasmacoll/numerics/atomic-hydrogen/),
 [elastic e + H, H₂ (Park et al.)](/plasmacoll/numerics/hydrogen-elastic/),
 [secondary electrons of fast ions (Rudd)](/plasmacoll/numerics/secondaries/),
+[surface yields (Vaughan) and sputter yields (Bohdansky, Yamamura–Tawara)](/plasmacoll/numerics/surfaces/),
+[sputtered atoms (Thompson)](/plasmacoll/numerics/sputtering/),
 [Ar⁺ in argon (Phelps)](/plasmacoll/numerics/argon/),
-[metals (Lotz)](/plasmacoll/numerics/metals/), [caesium](/plasmacoll/numerics/caesium/) and
-[vibrational populations](/plasmacoll/numerics/vibrational/). Electron-argon sets are LXCat
+[metals (Lotz, Drawin, variable hard spheres)](/plasmacoll/numerics/metals/), [caesium](/plasmacoll/numerics/caesium/),
+[fusion reactions (Bosch and Hale)](/plasmacoll/numerics/fusion/) with the reactivity of a fast
+ion in a Maxwellian target, and [vibrational populations](/plasmacoll/numerics/vibrational/). Electron-argon sets are LXCat
 files the user downloads; the proton tables of `proton_hydrogen_processes` are inputs.
 
 ## Units and conventions
@@ -82,8 +85,11 @@ $\int \varepsilon^{1/2} F_0\,d\varepsilon = 1$.
 
 ## Not in the model
 
-- Coulomb collisions, recombination, and collisions between two tracked species (except a
-  tracked species as the target of a `DynamicProfile`, which the collisions do not change).
+- In the Monte Carlo collisions: recombination and collisions between two tracked species
+  (except a tracked species as the target of a `DynamicProfile`, which the collisions do not
+  change). Coulomb collisions between plasma species are separate operators:
+  [binary](/plasmacoll/numerics/coulomb/) and [Landau](/plasmacoll/numerics/landau/), and so
+  are the collisions of neutral markers with each other ([DSMC](/plasmacoll/numerics/dsmc/)).
 - More than one collision per marker and step; products collide from the next step on.
 - The energy and momentum of untracked partners: detachment fragments, the ion recoil in
   electron-impact ionization, the recoils in beam ionization, the binding energies in stripping.

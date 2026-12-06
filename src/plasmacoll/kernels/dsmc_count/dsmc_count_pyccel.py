@@ -1,0 +1,163 @@
+"""The number of no-time-counter candidate pairs of every cell, and the cell bounds.
+
+The Pyccel version (CPU) of the ``dsmc_count`` kernel; ``dsmc_count_cuda.cu`` next to
+this file is the CUDA version (GPU) and ``dsmc_count_numpy.py`` runs this file as plain
+Python, all with the same arguments. :func:`plasmacoll.dsmc.collide_intra` and
+:func:`plasmacoll.dsmc.collide_inter` call it.
+"""
+
+# mypy: ignore-errors
+
+from math import sqrt
+
+
+def _largest_deviation(
+    velocities: "float[:,:]",
+    start: int,
+    count: int,
+    mean_x: float,
+    mean_y: float,
+    mean_z: float,
+) -> float:
+    """The largest squared distance of the markers ``start`` .. from the mean velocity."""
+    largest = 0.0
+    for i in range(start, start + count):
+        dx = velocities[0, i] - mean_x
+        dy = velocities[1, i] - mean_y
+        dz = velocities[2, i] - mean_z
+        d2 = dx * dx + dy * dy + dz * dz
+        if d2 > largest:
+            largest = d2
+    return largest
+
+
+def _largest_weight(weights: "float[:]", start: int, count: int) -> float:
+    """The largest weight of the markers ``start`` .. ``start + count - 1``."""
+    largest = 0.0
+    for i in range(start, start + count):
+        if weights[i] > largest:
+            largest = weights[i]
+    return largest
+
+
+def _count_cell(
+    cell: int,
+    start_a: "int[:]",
+    start_b: "int[:]",
+    velocities_a: "float[:,:]",
+    velocities_b: "float[:,:]",
+    weights_a: "float[:]",
+    weights_b: "float[:]",
+    scale: "float[:]",
+    rounding: "float[:]",
+    sigma_g_max: "float[:]",
+    weight_max: "float[:]",
+    candidates: "int[:]",
+    sigma_coef: float,
+    exponent: float,
+    same: int,
+) -> None:
+    """The bound, largest weight and candidates of one cell (see ``dsmc_count``)."""
+    first_a = start_a[cell]
+    count_a = start_a[cell + 1] - first_a
+    first_b = start_b[cell]
+    count_b = start_b[cell + 1] - first_b
+    if same == 1:
+        count_b = 0
+    pairs = 0.0
+    if same == 1:
+        pairs = 0.5 * count_a * (count_a - 1)
+    else:
+        pairs = 1.0 * count_a * count_b
+    sigma_g_max[cell] = 0.0
+    weight_max[cell] = 0.0
+    candidates[cell] = 0
+    if pairs <= 0.0:
+        return
+    total = count_a + count_b
+    mean_x = 0.0
+    mean_y = 0.0
+    mean_z = 0.0
+    for i in range(first_a, first_a + count_a):
+        mean_x += velocities_a[0, i]
+        mean_y += velocities_a[1, i]
+        mean_z += velocities_a[2, i]
+    for i in range(first_b, first_b + count_b):
+        mean_x += velocities_b[0, i]
+        mean_y += velocities_b[1, i]
+        mean_z += velocities_b[2, i]
+    mean_x /= total
+    mean_y /= total
+    mean_z /= total
+    largest = _largest_deviation(velocities_a, first_a, count_a, mean_x, mean_y, mean_z)
+    largest_b = _largest_deviation(
+        velocities_b, first_b, count_b, mean_x, mean_y, mean_z
+    )
+    if largest_b > largest:
+        largest = largest_b
+    bound = 2.0 * sqrt(largest)
+    if bound <= 0.0:
+        return
+    sigma_g_max[cell] = sigma_coef * bound**exponent
+    weight = _largest_weight(weights_a, first_a, count_a)
+    weight_b = _largest_weight(weights_b, first_b, count_b)
+    if weight_b > weight:
+        weight = weight_b
+    weight_max[cell] = weight
+    expected = pairs * sigma_g_max[cell] * weight * scale[cell]
+    number = int(expected)
+    if rounding[cell] < expected - number:
+        number += 1
+    candidates[cell] = number
+
+
+def dsmc_count(
+    start_a: "int[:]",
+    start_b: "int[:]",
+    velocities_a: "float[:,:]",
+    velocities_b: "float[:,:]",
+    weights_a: "float[:]",
+    weights_b: "float[:]",
+    scale: "float[:]",
+    rounding: "float[:]",
+    sigma_g_max: "float[:]",
+    weight_max: "float[:]",
+    candidates: "int[:]",
+    sigma_coef: float,
+    exponent: float,
+    same: int,
+) -> None:
+    """Count the candidate pairs of Bird's no-time-counter scheme in every cell.
+
+    Cell ``c`` holds markers ``start_a[c]`` to ``start_a[c + 1] - 1`` of species ``a``
+    and likewise of ``b``; ``same`` = 1 for a species with itself (then the ``b``
+    arguments are those of ``a`` and are not read). The bound of ``sigma g`` is exact
+    for every pair in the cell: ``sigma_g_max[c] = sigma_coef * g_b**exponent`` with
+    ``g_b`` twice the largest distance of a marker from the cell's mean velocity
+    (``sigma g`` grows with ``g`` for ``exponent = 2 - 2 omega >= 0``).
+    ``weight_max[c]`` is the largest weight in the cell. The expected number of
+    candidates is ``P sigma_g_max weight_max scale[c]`` with ``P = N (N - 1) / 2``
+    (``same``) or ``N_a N_b`` and ``scale`` = ``dt / V``; it is rounded down or up at
+    random with ``rounding[c]``, uniform in [0, 1), so that its mean is exact.
+    """
+    # fmt: off
+    #$ omp parallel for schedule(dynamic, 16)
+    # fmt: on
+    for cell in range(scale.shape[0]):
+        _count_cell(
+            cell,
+            start_a,
+            start_b,
+            velocities_a,
+            velocities_b,
+            weights_a,
+            weights_b,
+            scale,
+            rounding,
+            sigma_g_max,
+            weight_max,
+            candidates,
+            sigma_coef,
+            exponent,
+            same,
+        )
