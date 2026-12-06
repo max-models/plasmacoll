@@ -273,11 +273,34 @@ def test_bi_maxwellian_isotropises_near_the_nrl_rate():
     assert 0.93 < ratio < 1.05
 
 
+def test_coefficient_gives_the_nrl_exchange_rate_with_the_exact_score():
+    """With the scores of the Maxwellians, a hot light and a cold heavy species exchange
+    energy at the NRL rate to 3 %.
+    """
+    from plasmacoll.landau import _cell_coef, _drift
+
+    rng = np.random.default_rng(5)
+    count = 4000
+    ma, mb, ta, tb = PROTON_MASS, 16 * PROTON_MASS, 2.0, 1.0
+    va, vb = _maxwellian(rng, ma, ta, count), _maxwellian(rng, mb, tb, count)
+    weights = np.full(count, DENSITY / count)
+    a = _cells(va, weights, [count], ma, E)
+    b = _cells(vb, weights, [count], mb, E)
+    coef = _cell_coef(a, b, 1.0, LOG, 0.01)
+    drift = _drift(a, b, va, vb, -va / (ta * E), -vb / (tb * E), np.zeros(1))
+    heating = -coef[0] * np.sum(weights * np.sum(va * drift, axis=0))
+    nu = relaxation_rate(E, ma, ta, E, mb, DENSITY, tb, LOG)
+    assert heating == pytest.approx(-1.5 * DENSITY * E * nu * (ta - tb), rel=0.03)
+
+
 def test_two_ion_species_exchange_energy_near_the_nrl_rate():
     """Protons at 2 eV and ions of 4 proton masses at 1 eV, the first 10 % of the relaxation.
 
     With the default self weights the exchange runs at about 0.9 of the NRL rate at 500
-    markers per cell (0.63 with the full Gaussian sum).
+    markers per cell (0.63 with the full Gaussian sum). The NRL rate holds for
+    Maxwellians: without collisions within each species the core of the hot species
+    cools first and the exchange slows, and the binary collisions of
+    `plasmacoll.coulomb` give 0.9 too.
     """
     rng = np.random.default_rng(5)
     per_cell, num_cells, steps = 500, 2, 10
