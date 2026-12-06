@@ -6,6 +6,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Sputter yields in `plasmacoll.surfaces`, as surface yields of the energy and the incidence
+  cosine: `PowerLawYield`, `BohdanskyYield` and `potential_emission_yield` (moved from
+  `carafe.sputtering`), `YamamuraTawaraYield` (Yamamura and Tawara 1996) and
+  `YamamuraAngularYield` (Yamamura's angular dependence on any energy law), with the data of
+  Cu, Ti, Cr and Al targets (`SPUTTER_TARGETS`, placeholder fits) and `sputter_yield`. The
+  example "Sputtering".
 - `plasmacoll.decay`: unimolecular decay in flight, `parent -> ion + neutral`, for the
   cluster ions of ionic-liquid electrospray beams. `Decay` has a first-order rate
   `k(E) = exp(gamma |E| / T) / tau` (field-enhanced breakup), `survival`, `depth` and

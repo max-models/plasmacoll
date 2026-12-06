@@ -40,7 +40,8 @@ src/plasmacoll/
   secondaries.py         Rudd's secondary-electron spectrum of fast-ion ionization (RUDD_H2)
   fusion.py              Bosch-Hale fusion cross sections and reactivities
   decay.py               cluster-ion breakup in flight (electrospray): Decay, IonicLiquid
-  surfaces.py            surface yields: ConstantYield, TabulatedYield, VaughanYield
+  surfaces.py            surface yields: Constant, Tabulated, Vaughan; sputter yields
+                         (Bohdansky, Yamamura-Tawara, angular), SPUTTER_TARGETS
   catalogue.py           representative cross sections for quick estimates (not evaluated)
   testing.py             fake LXCat files for wiring tests (fake_argon_set)
   fake_data.py           fabricated H2 DA level cross sections (always warn)
@@ -89,6 +90,7 @@ file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_ref
 | `FusionReaction`, `FUSION_REACTIONS` | `fusion.py` | `sigma`, `reactivity`, `beam_reactivity`, `cross_section` |
 | `Decay`, `IonicLiquid`, `EMI_BF4`, `EMI_IM`, `BMI_I` | `decay.py` | `rate`, `survival`, `event_times`, `decay_markers`; `IonicLiquid.fragmentation` |
 | `SurfaceYield`, `surface_yield` | `surfaces.py` | Yield vs energy and angle; `surface_yield` builds one from a config entry; `to_dict` |
+| `sputter_yield`, `SPUTTER_TARGETS` | `surfaces.py` | `sputter_yield(projectile, target, law, angular)`: Yamamura-Tawara or Bohdansky with Yamamura's angular factor |
 | `HydrogenFit`, `JANEV_FITS`, `ElasticFit`, `ELASTIC_FITS` | `janev.py`, `hydrogen_elastic.py` | Fit objects with `cross_section(...)` returning a `CrossSection` |
 
 ## How it fits together
