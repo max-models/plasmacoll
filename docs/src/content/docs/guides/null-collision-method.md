@@ -95,6 +95,40 @@ The operator checks this: `MCCDiagnostics.collision_probability` reports
 $1 - e^{-\nu_{\max}\Delta t}$ of every call, and the operator warns once when it exceeds
 `max_collision_probability` (default 0.1).
 
+## Variance reduction
+
+Three options change how the collisions are drawn, not their rates. They are off by default
+and take the array operations (a boosted or watched species) or both paths (stratified).
+
+**Forced collisions.** `CollisionProcess(..., boost=B)` draws the process $B$ times as often.
+Every such event makes the products with the weight $w/B$; the incident marker really collides
+in one event out of $B$ and is left as it was in the others (`MCCDiagnostics.forced` counts
+those, `counts` the real ones). The expectations are unchanged, and a rare product, such as
+H$^-$ from dissociative attachment, gets $B$ times the markers at $1/B$ of the weight. The bound
+covers the boosted frequency, so $B\,\nu_k\Delta t$ must stay small too.
+
+**Stratified sampling.** `MonteCarloCollisions(..., sampling="stratified")` takes every
+$1/P$-th stored marker from a random offset as a candidate, and draws the numbers $R$ of the
+candidates from a Kronecker sequence with a random shift. Every marker keeps its probabilities.
+With the markers stored cell by cell, the collisions of a cell then stay within about one of
+their expectation: 1000 markers per cell with 33 expected ionizations give a variance of 0.5
+per cell instead of the binomial 35.
+
+**Scores.** `MonteCarloCollisions(..., scores=[name, ...])` watches processes: under
+$\sigma_k \to (1 + \theta_k)\,\sigma_k$ a candidate's draw has the log-probability derivative
+
+$$s_k = 1 \ \text{(it drew } k\text{)}, \qquad s_k = -\frac{\nu_k}{\nu_{\max} - \sum_j\nu_j} \ \text{(null collision)}, \qquad s_k = 0 \ \text{(another process)}.$$
+
+`MCCResult.scores` holds these changes per marker (`ScoreEvents`), and
+`collide_species(..., scores=ScoreRecord())` collects them with the parents of the products,
+which inherit their parent's score. Summed along a marker's history to $S_k$, they give the
+derivative of any tally that is linear in the markers,
+$\partial_{\theta_k}\langle\sum_i w_i g_i\rangle = \langle\sum_i w_i g_i S_{k,i}\rangle$, from the
+run itself (the likelihood-ratio method; differential operator sampling in neutron transport).
+It is the derivative at fixed fields: the response of a self-consistent field to the changed
+charge is not in it. The scores are read from the null collisions, so the operator raises
+$\nu_{\max}$ of a watched species by `score_headroom` (default 2).
+
 ## Random numbers
 
 Every operator owns a generator. `seed` and `rank` select the stream

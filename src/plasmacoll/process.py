@@ -176,6 +176,12 @@ class CollisionProcess:
         statistical_weight_ratio: The ratio ``g_upper / g_lower`` of the
             statistical weights of the excited and the initial state, for
             ``upper_state``.
+        boost: Forced collisions: the process is drawn ``boost`` (>= 1) times
+            as often as its frequency says, its products carry the weight
+            ``w / boost`` and the incident marker really collides in one event
+            out of ``boost`` (see `plasmacoll.mcc.MonteCarloCollisions`).
+            The expectations are unchanged; a rare product species gets
+            ``boost`` times the markers. Only for processes with products.
     """
 
     kind: str
@@ -191,6 +197,7 @@ class CollisionProcess:
     charge_change: int = 1
     upper_state: str | None = None
     statistical_weight_ratio: float = 1.0
+    boost: float = 1.0
 
     def __post_init__(self) -> None:
         """Convert the energies and validate the process definition."""
@@ -247,6 +254,12 @@ class CollisionProcess:
             )
         if not self.statistical_weight_ratio > 0.0:
             raise ValueError("statistical_weight_ratio must be > 0")
+        if not self.boost >= 1.0:
+            raise ValueError("boost must be >= 1")
+        if self.boost > 1.0 and not self.products:
+            raise ValueError(
+                "boost > 1 (forced collisions) needs a process with products"
+            )
         object.__setattr__(self, "products", dict(self.products))
         if not self.name:
             object.__setattr__(self, "name", f"{self.kind}:{self.background}")
