@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 
+import cunumpy as xp
 import numpy as np
 import pytest
 
@@ -77,8 +78,13 @@ def _events(num: int, dt: float, boost: float = 1.0) -> float:
     return num * candidate * boost * SIGMA_REACTION / drawn
 
 
+def _host(array) -> np.ndarray:
+    """``array`` as a NumPy array, whatever the backend."""
+    return np.asarray(xp.to_numpy(array))
+
+
 def _joined(batches, field: str) -> np.ndarray:
-    return np.concatenate([np.asarray(getattr(batch, field)) for batch in batches])
+    return np.concatenate([_host(getattr(batch, field)) for batch in batches])
 
 
 # --------------------------------------------------------------------------- #
@@ -93,12 +99,12 @@ def test_a_boost_needs_products_and_is_at_least_one() -> None:
 
 def test_a_boosted_process_makes_more_and_lighter_products_at_the_same_rate() -> None:
     num, boost, dt = 400_000, 8.0, _step(0.02)
-    weights = np.full(num, 3.0)
+    weights = xp.full(num, 3.0)
     results = {}
     for factor in (1.0, boost):
         mcc = _operator(_ionizing(factor), use_kernel=False)
         before = beam(num, ENERGY, M_E)
-        result = mcc.collide("e", np.zeros((num, 1)), before, weights, dt)
+        result = mcc.collide("e", xp.zeros((num, 1)), before, weights, dt)
         results[factor] = (result, before)
     plain, _ = results[1.0]
     forced, before = results[boost]
@@ -118,7 +124,9 @@ def test_a_boosted_process_makes_more_and_lighter_products_at_the_same_rate() ->
     assert forced.diagnostics.forced["ionization:gas"] == pytest.approx(
         (boost - 1.0) * events / boost, rel=0.03
     )
-    changed = np.count_nonzero(np.any(forced.velocities != before, axis=1))
+    changed = np.count_nonzero(
+        np.any(_host(forced.velocities) != _host(before), axis=1)
+    )
     assert changed == counts["ionization:gas"] + counts["elastic:gas"]
     # and the gas loses the weight of the products
     assert _joined(forced.consumed["gas"], "weights").sum() == pytest.approx(
@@ -132,22 +140,23 @@ def test_a_forced_attachment_removes_the_electron_once_in_boost_events() -> None
     events = _events(num, dt, boost)
     mcc = _operator(_attaching(boost), use_kernel=False)
     result = mcc.collide(
-        "e", np.zeros((num, 1)), beam(num, ENERGY, M_E), np.ones(num), dt
+        "e", xp.zeros((num, 1)), beam(num, ENERGY, M_E), xp.ones(num), dt
     )
     weights = _joined(result.created["n"], "weights")
     parents = _joined(result.created["n"], "parents")
-    assert np.count_nonzero(result.removed) == pytest.approx(events / boost, rel=0.06)
+    removed = _host(result.removed)
+    assert np.count_nonzero(removed) == pytest.approx(events / boost, rel=0.06)
     assert len(weights) == pytest.approx(events, rel=0.03)
     assert np.allclose(weights, 1.0 / boost)
     # every product knows the row of its parent, removed or not
     assert parents.shape == weights.shape
-    assert set(np.nonzero(result.removed)[0]) <= set(parents)
+    assert set(np.nonzero(removed)[0]) <= set(parents)
 
 
 def test_collide_now_refuses_a_boosted_process() -> None:
     mcc = _operator(_ionizing(4.0))
     with pytest.raises(ValueError, match="no boosted process"):
-        mcc.collide_now("e", np.zeros((3, 1)), beam(3, ENERGY, M_E), np.ones(3))
+        mcc.collide_now("e", xp.zeros((3, 1)), beam(3, ENERGY, M_E), xp.ones(3))
 
 
 def test_a_boosted_process_has_no_kernel_plan() -> None:
@@ -164,7 +173,7 @@ def test_the_systematic_sample_takes_every_marker_with_the_same_probability() ->
     hits = np.zeros(num)
     sizes = []
     for _ in range(draws):
-        chosen = _systematic_candidates(rng, num, probability)
+        chosen = _host(_systematic_candidates(rng, num, probability))
         hits[chosen] += 1
         sizes.append(len(chosen))
     sigma = math.sqrt(probability * (1.0 - probability) / draws)
@@ -177,7 +186,7 @@ def test_the_systematic_sample_takes_every_marker_with_the_same_probability() ->
 
 def test_the_kronecker_numbers_are_uniform_and_evenly_spread() -> None:
     rng = np.random.default_rng(6)
-    numbers = _kronecker(rng, 1000)
+    numbers = _host(_kronecker(rng, 1000))
     assert numbers.min() >= 0.0 and numbers.max() < 1.0
     # any run of 100 holds 30 +- 3 below 0.3 (a binomial draw scatters by 4.6)
     below = np.convolve(numbers < 0.3, np.ones(100), mode="valid")
@@ -197,12 +206,12 @@ def test_stratified_collisions_per_cell_stay_near_their_expectation(
         assert mcc.sampling == sampling
         result = mcc.collide(
             "e",
-            np.zeros((num, 1)),
+            xp.zeros((num, 1)),
             beam(num, ENERGY, M_E),
-            np.ones(num),
+            xp.ones(num),
             _step(fraction),
         )
-        parents = np.asarray(result.created["ion"][0].parents)
+        parents = _host(result.created["ion"][0].parents)
         counts = np.bincount(parents // per_cell, minlength=cells)
         spread[sampling] = (counts.mean(), counts.var())
     expected = per_cell * fraction * share
@@ -234,7 +243,7 @@ def test_scores_must_name_processes() -> None:
 def test_a_watched_species_gets_room_for_null_collisions() -> None:
     """A beam at the bound draws no null collision: the bound is doubled for the scores."""
     num, dt = 100_000, _step(0.05)
-    arguments = ("e", np.zeros((num, 1)), beam(num, ENERGY, M_E), np.ones(num), dt)
+    arguments = ("e", xp.zeros((num, 1)), beam(num, ENERGY, M_E), xp.ones(num), dt)
     plain = _operator(_attaching(), use_kernel=False).collide(*arguments)
     watched = _operator(_attaching(), scores=["elastic:gas"]).collide(*arguments)
     assert plain.diagnostics.null_collisions == 0
@@ -260,15 +269,18 @@ def test_the_scores_give_the_derivative_of_the_survivors_of_an_attachment(
     dt = _step(fraction, 2.0 * drawn)
     q = fraction * SIGMA_REACTION / (2.0 * drawn)
     velocities = beam(num, ENERGY, M_E)
-    positions, weights = np.zeros((num, 1)), np.ones(num)
-    alive = np.ones(num, dtype=bool)
+    positions, weights = xp.zeros((num, 1)), xp.ones(num)
+    alive = xp.ones(num, dtype=bool)
     scores = np.zeros((2, num))
     for _ in range(steps):
         result = mcc.collide(
             "e", positions, velocities, weights, dt, alive=alive, in_place=True
         )
-        scores[:, result.scores.indices] += result.scores.values
+        events = result.scores
+        assert events is not None
+        scores[:, _host(events.indices)] += _host(events.values)
         alive &= ~result.removed
+    alive = _host(alive)
     survivors = np.count_nonzero(alive) / num
     assert survivors == pytest.approx((1.0 - q) ** steps, rel=0.01)
     # the scores have zero mean over all markers ...
@@ -291,9 +303,9 @@ def test_collide_species_reports_the_scores_and_the_parents_of_the_products() ->
     mcc = _operator(_ionizing(), scores=["ionization:gas"])
     species = {
         "e": ParticleArrays(
-            positions=np.zeros((num, 1)),
+            positions=xp.zeros((num, 1)),
             velocities=beam(num, ENERGY, M_E),
-            weights=np.ones(num),
+            weights=xp.ones(num),
         ),
         "ion": ParticleArrays.empty(1),
     }
@@ -301,15 +313,16 @@ def test_collide_species_reports_the_scores_and_the_parents_of_the_products() ->
     diagnostics = mcc.collide_species(species, dt=_step(0.1), scores=record)
     assert record.names == ("ionization:gas",)
     events = record.events["e"]
-    ionized = events.indices[events.values[0] == 1.0]
+    indices, values = _host(events.indices), _host(events.values)
+    ionized = indices[values[0] == 1.0]
     assert len(ionized) == diagnostics["e"].counts["ionization:gas"]
     # the ions and the new electrons were born of the electrons that drew ionization
     for product in ("ion", "e"):
         ((incident, parents),) = record.births[product]
         assert incident == "e"
-        assert np.array_equal(np.sort(parents), np.sort(ionized))
+        assert np.array_equal(np.sort(_host(parents)), np.sort(ionized))
     # the null collisions carry the negative part
-    assert np.all(events.values[0][events.values[0] != 1.0] < 0.0)
+    assert np.all(values[0][values[0] != 1.0] < 0.0)
     # without watched processes nothing is reported
     quiet = ScoreRecord()
     _operator(_ionizing()).collide_species(
