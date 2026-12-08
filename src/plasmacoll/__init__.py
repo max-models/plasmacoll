@@ -113,6 +113,7 @@ from plasmacoll.process import CollisionProcess
 from plasmacoll.rates import RateTable, eedf_rate_coefficient, rate_coefficient
 from plasmacoll.reactor import ReactorHistory, ReactorState, ZeroDReactor
 from plasmacoll.secondaries import RUDD_H2, RuddIonization, RuddShell
+from plasmacoll.species import Species, species
 from plasmacoll.sputtering import SputterEmission, sputter_emission
 from plasmacoll.surfaces import (
     SPUTTER_TARGETS,
@@ -233,4 +234,6 @@ __all__ = [
     "vhs_cross_section",
     "ScoreEvents",
     "ScoreRecord",
+    "Species",
+    "species",
 ]

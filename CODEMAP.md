@@ -26,6 +26,8 @@ src/plasmacoll/
   dsmc.py                DSMC (NTC, VHS/VSS) of neutral markers per cell; Molecule, ARGON
   units.py               astropy Quantities/strings in, plain SI/eV floats out
   constants.py           CODATA 2018 constants, kelvin_to_ev, ev_to_kelvin
+  species.py             species("Ar+"): Species (symbol, mass, charge), PlasmaPy's names and masses
+  species_data.py        its table: element and isotope masses in u, particles and nuclei in kg (generated)
   -- process sets and fits --
   argon.py               e + Ar from a user LXCat file; Phelps Ar+ + Ar fits
   metals.py              Lotz ionization for Cu, Ti and their ions; metal_collision_set

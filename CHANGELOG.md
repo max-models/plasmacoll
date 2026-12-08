@@ -6,6 +6,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `species(name)` (`plasmacoll.species`): the symbol, mass and charge of a species named
+  as PlasmaPy names it (`"e-"`, `"H-"`, `"Ar+"`, `"He-4 2+"`, `"D"`, `"alpha"`, with
+  `mass_number` and `charge_number`), with PlasmaPy's masses bit for bit, from a table of the
+  84 elements with a standard atomic weight, their 255 stable isotopes and tritium
+  (`plasmacoll.species_data`). For codes that need a species' mass and charge without
+  importing PlasmaPy (over a second and some 200 MB per process).
 - Variance reduction in `MonteCarloCollisions`, off by default: forced collisions
   (`CollisionProcess(boost=B)`: the process is drawn `B` times as often, the products carry
   `w / B`, the incident marker collides in one event out of `B`; `MCCDiagnostics.forced`),
