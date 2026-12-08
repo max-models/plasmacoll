@@ -5,6 +5,8 @@ masses, CODATA 2022 constants), so that `plasmacoll.species` gives the masses Pl
 gave, bit for bit. Atoms are neutral; an ion's mass is the atom's less its charge number
 times the electron mass, in u, then in kg; the bare nuclei of ``NUCLEI`` (proton,
 deuteron, triton, helion) have their own masses.
+
+Written by ``scripts/make_species_data.py`` (with PlasmaPy installed): do not edit.
 """
 
 #: The atomic mass constant [kg] (CODATA 2022): 1 u in kg.

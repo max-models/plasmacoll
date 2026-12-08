@@ -12,6 +12,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   84 elements with a standard atomic weight, their 255 stable isotopes and tritium
   (`plasmacoll.species_data`). For codes that need a species' mass and charge without
   importing PlasmaPy (over a second and some 200 MB per process).
+- `scripts/make_species_data.py` writes `plasmacoll.species_data` from PlasmaPy's data, for
+  a new CODATA or NIST release. It needs PlasmaPy installed by hand; PlasmaPy is no
+  dependency of plasmacoll, not even an optional one.
 - Variance reduction in `MonteCarloCollisions`, off by default: forced collisions
   (`CollisionProcess(boost=B)`: the process is drawn `B` times as often, the products carry
   `w / B`, the incident marker collides in one event out of `B`; `MCCDiagnostics.forced`),
