@@ -96,6 +96,8 @@ from plasmacoll.mcc import (
     MCCResult,
     MonteCarloCollisions,
     NewMarkers,
+    ScoreEvents,
+    ScoreRecord,
     make_rng,
     scattering_cosine,
 )
@@ -229,4 +231,6 @@ __all__ = [
     "surface_yield",
     "swarm_table",
     "vhs_cross_section",
+    "ScoreEvents",
+    "ScoreRecord",
 ]

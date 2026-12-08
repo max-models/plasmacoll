@@ -6,6 +6,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Variance reduction in `MonteCarloCollisions`, off by default: forced collisions
+  (`CollisionProcess(boost=B)`: the process is drawn `B` times as often, the products carry
+  `w / B`, the incident marker collides in one event out of `B`; `MCCDiagnostics.forced`),
+  and stratified sampling (`sampling="stratified"`: a systematic sample of the candidates and
+  a Kronecker sequence for their process, on both the array and the compiled path), which keeps
+  the collisions per cell of sorted markers within about one of their expectation.
+- Scores for sensitivities to the cross sections (`MonteCarloCollisions(scores=[...])`): the
+  derivative of the log-probability of each candidate's draw with respect to the scale of the
+  watched processes (`MCCResult.scores`, `ScoreEvents`), collected by
+  `collide_species(..., scores=ScoreRecord())` with the parents of the products
+  (`NewMarkers.parents`). `score_headroom` leaves room for the null collisions they need.
 - `plasmacoll.dsmc`: direct simulation Monte Carlo collisions of neutral markers per cell
   (`collide_intra`, `collide_inter` on `CellMarkers`): Bird's no-time-counter selection with
   an exact per-cell bound of `sigma g`, VHS and VSS cross sections (`Molecule`, `ARGON`,

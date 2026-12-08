@@ -112,7 +112,7 @@ def test_fake_cross_section_feeds_a_working_collision_process() -> None:
 
     assert result.diagnostics.counts.get("e attachment (FAKE data)", 0) > 0
     assert "H-" in result.created
-    ((positions, product_velocities, weights),) = result.created["H-"]
+    ((positions, product_velocities, weights, _),) = result.created["H-"]
     assert product_velocities.shape[1] == 3
     assert weights.shape[0] == positions.shape[0]
     assert bool(xp.any(result.removed))  # attached electrons are consumed

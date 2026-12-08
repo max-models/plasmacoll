@@ -117,20 +117,59 @@ __all__ = [
     "MCCResult",
     "MonteCarloCollisions",
     "NewMarkers",
+    "ScoreEvents",
+    "ScoreRecord",
     "make_rng",
     "scattering_cosine",
 ]
+
+#: How `MonteCarloCollisions` draws the candidates and their process.
+SAMPLING = ("random", "stratified")
 
 #: Hartree energy in eV, the energy unit of the Okhrimovskyy scattering formula.
 _HARTREE_EV = 27.211386
 
 
 class NewMarkers(NamedTuple):
-    """Markers created by collisions, for one product species."""
+    """Markers created by collisions, for one product species.
+
+    ``parents`` are the rows of the incident markers the collisions happened to
+    (None for the consumed neutrals).
+    """
 
     positions: Array
     velocities: Array
     weights: Array
+    parents: Array | None = None
+
+
+class ScoreEvents(NamedTuple):
+    """The changes of the scores of one species' markers in one collision step.
+
+    ``indices`` are the rows of the markers whose score changed, ``values`` the
+    changes, shape ``(num_scores, len(indices))``, one row per watched process
+    (`MonteCarloCollisions.score_names`).
+    """
+
+    indices: Array
+    values: Array
+
+
+@dataclass
+class ScoreRecord:
+    """What `MonteCarloCollisions.collide_species` reports for the scores.
+
+    Attributes:
+        names: The watched processes, the rows of the score values.
+        events: The score changes of every incident species that collided.
+        births: Per product species, in the order its new markers were added:
+            the incident species and the rows of the parents of each batch, so
+            that the products can inherit the scores of their parents.
+    """
+
+    names: tuple[str, ...] = ()
+    events: dict[str, ScoreEvents] = field(default_factory=dict)
+    births: dict[str, list[tuple[str, Array]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -150,11 +189,15 @@ class MCCDiagnostics:
             markers, with their weights: the change of the collided markers, plus
             the products, minus the removed markers (for an energy budget, which
             then need not sum over every marker).
+        forced: Per boosted process name, the events that only made products
+            (`plasmacoll.process.CollisionProcess.boost`); ``counts``
+            holds the events in which the incident marker collided.
     """
 
     candidates: int = 0
     null_collisions: int = 0
     counts: dict[str, int] = field(default_factory=dict)
+    forced: dict[str, int] = field(default_factory=dict)
     bound_violations: int = 0
     collision_probability: float = 0.0
     energy_change: float = 0.0
@@ -181,6 +224,8 @@ class MCCResult:
             with the positions of the events, the velocities the neutrals had
             and the weights (physical particles) taken from the gas. What a
             depleting gas model subtracts from its density.
+        scores: The score changes of the markers, when the operator watches
+            processes (``scores`` of `MonteCarloCollisions`), else None.
     """
 
     velocities: Array
@@ -188,6 +233,7 @@ class MCCResult:
     created: dict[str, list[NewMarkers]]
     diagnostics: MCCDiagnostics
     consumed: dict[str, list[NewMarkers]] = field(default_factory=dict)
+    scores: ScoreEvents | None = None
 
 
 def make_rng(seed: int | None = None, rank: int = 0) -> Any:
@@ -374,6 +420,42 @@ def _geometric_candidates(
     return positions[: int(np.searchsorted(positions, num))].astype(np.int64)
 
 
+#: The golden ratio's fractional part: the step of the Kronecker sequence.
+_GOLDEN_STEP = 0.6180339887498949
+
+
+def _systematic_candidates(
+    rng: np.random.Generator, num: int, probability: float
+) -> np.ndarray:
+    """The indices below ``num`` of a systematic sample of rate ``probability``, sorted.
+
+    Marker ``i`` is taken when ``floor(u + (i + 1) P) > floor(u + i P)`` with one
+    uniform ``u``: every marker with probability ``P``, as in an independent
+    draw, but any run of ``n`` consecutive markers holds ``n P`` of them to
+    within one.
+    """
+    if num == 0 or probability <= 0.0:
+        return np.empty(0, dtype=np.int64)
+    if probability >= 1.0:
+        return np.arange(num, dtype=np.int64)
+    offset = float(rng.random())
+    count = int(math.floor(offset + num * probability))
+    steps = np.arange(1, count + 1, dtype=float)
+    positions = np.ceil((steps - offset) / probability).astype(np.int64) - 1
+    return np.unique(np.clip(positions, 0, num - 1))
+
+
+def _kronecker(rng: Any, num: int) -> Array:
+    """``num`` numbers ``frac(u + j phi)``, each uniform in ``[0, 1)``, evenly spread.
+
+    One uniform ``u`` shifts the Kronecker sequence of the golden ratio: every
+    number is uniform, and any run of ``n`` of them holds ``n p`` in an interval of
+    length ``p`` to within ``O(log n)``.
+    """
+    offset = float(rng.random())
+    return (offset + _GOLDEN_STEP * xp.arange(num, dtype=float)) % 1.0
+
+
 def _kinetic_energy(mass: float, weights: Array, velocities: Array) -> float:
     """Return ``sum w m v^2 / 2`` (J) of marker-major ``velocities``."""
     if velocities.shape[0] == 0:
@@ -402,6 +484,22 @@ class MonteCarloCollisions:
         max_collision_probability: Warn (once) when the collision probability
             per step ``1 - exp(-nu_max dt)`` exceeds this, because markers that
             would collide more than once per step then lose collisions.
+        sampling: ``"random"`` draws the candidates and their process
+            independently. ``"stratified"`` takes every ``1/P``-th stored marker
+            from a random offset and draws the processes of the candidates from a
+            randomly shifted Kronecker sequence: every marker keeps its
+            probabilities, but with the markers sorted by cell the collisions
+            per cell stay within about one of their expectation instead of
+            scattering binomially.
+        scores: Names of the processes whose cross-section scale is a
+            parameter of a sensitivity (see `collide` and `ScoreEvents`):
+            each step reports, per marker, the derivative of the
+            log-probability of what it drew with respect to each scale.
+        score_headroom: Factor (> 1) on ``nu_max`` of the species with a
+            watched process. The scores need null collisions: a marker whose
+            frequency reaches the bound never draws one, and its score is then
+            biased. With the factor 2 at least every second candidate of any
+            marker is a null collision.
 
     Raises:
         KeyError: If a species, background or product has no definition.
@@ -438,10 +536,14 @@ class MonteCarloCollisions:
         relative_speed: Array,
         density_factor: float | None,
     ) -> Array:
-        """The summed frequency of ``processes`` (1/s) at relative speeds ``g``."""
+        """The summed frequency of ``processes`` (1/s) at relative speeds ``g``.
+
+        The frequencies the processes are drawn with: a boosted process counts
+        ``boost`` times, so the bound covers it.
+        """
         total = xp.zeros_like(xp.asarray(relative_speed, dtype=float))
         for process in processes:
-            total = total + self.process_frequency(
+            total = total + process.boost * self.process_frequency(
                 species, process, relative_speed, density_factor
             )
         return total
@@ -528,6 +630,9 @@ class MonteCarloCollisions:
         bound_safety: float = 1.02,
         max_collision_probability: float = 0.1,
         use_kernel: bool | None = None,
+        sampling: str = "random",
+        scores: Sequence[str] = (),
+        score_headroom: float = 2.0,
     ) -> None:
         """Check the definitions and tabulate the collision-frequency bounds."""
         self._masses = to_unit(dict(species_masses), "kg", "species_masses")
@@ -562,6 +667,19 @@ class MonteCarloCollisions:
             raise ValueError("bound_safety must be >= 1")
         if not 0.0 < max_collision_probability <= 1.0:
             raise ValueError("max_collision_probability must be in (0, 1]")
+        if sampling not in SAMPLING:
+            raise ValueError(f"sampling must be one of {SAMPLING}, got {sampling!r}")
+        self._stratified = sampling == "stratified"
+        self._score_names = tuple(scores)
+        known = {p.name for procs in self._processes.values() for p in procs}
+        unknown = set(self._score_names) - known
+        if unknown or len(set(self._score_names)) != len(self._score_names):
+            raise ValueError(
+                f"scores must be distinct process names; unknown: {sorted(unknown)}"
+            )
+        if not score_headroom > 1.0:
+            raise ValueError("score_headroom must be > 1")
+        self._score_headroom = float(score_headroom)
         self._rng = make_rng(seed, rank) if rng is None else rng
         self._num_bound_samples = int(num_bound_samples)
         self._bound_safety = float(bound_safety)
@@ -810,21 +928,29 @@ class MonteCarloCollisions:
         relative: Array,
         speed: Array,
         consumed: dict[str, list[NewMarkers]] | None = None,
+        weight_scale: float = 1.0,
     ) -> None:
         """Apply the kinematics of one process to the selected markers.
 
         ``relative`` (incident - neutral) and ``speed`` (its norm) are already
         known from candidate selection, so they are passed in rather than
         recomputed. A process that consumes its neutral records the events in
-        ``consumed`` under the background's name.
+        ``consumed`` under the background's name. The products and the consumed
+        neutrals carry ``weight_scale`` times the weight of the incident marker
+        (``1 / boost`` of a boosted process).
         """
         num = int(marker_indices.shape[0])
+
+        def event_weights() -> Array:
+            copied = xp.array(weights[marker_indices], copy=True)
+            return copied if weight_scale == 1.0 else copied * weight_scale
+
         if consumed is not None and process.consumes_neutral:
             consumed.setdefault(process.background, []).append(
                 NewMarkers(
                     xp.array(positions[marker_indices], copy=True),
                     xp.array(neutral_velocities, copy=True),
-                    xp.array(weights[marker_indices], copy=True),
+                    event_weights(),
                 )
             )
         mass = self._masses[species]
@@ -844,7 +970,8 @@ class MonteCarloCollisions:
                 NewMarkers(
                     xp.array(positions[marker_indices], copy=True),
                     product_velocities,
-                    xp.array(weights[marker_indices], copy=True),
+                    event_weights(),
+                    xp.array(marker_indices, copy=True),
                 )
             )
 
@@ -963,8 +1090,22 @@ class MonteCarloCollisions:
         NumPy the gaps between consecutive candidates are drawn instead, from
         the geometric distribution of ``probability``: the same independent
         draw per marker, at O(candidates) instead of one random number per
-        marker. Other generators (CuPy) draw one number per marker.
+        marker. Other generators (CuPy) draw one number per marker. With
+        ``sampling="stratified"`` the candidates are a systematic sample
+        (`_systematic_candidates`), drawn on the host.
         """
+        if self._stratified:
+            host = (
+                self._rng
+                if isinstance(self._rng, np.random.Generator)
+                else self._candidate_rng
+            )
+            candidates = xp.asarray(
+                _systematic_candidates(host, num_markers, probability)
+            )
+            if alive is not None:
+                candidates = candidates[xp.asarray(alive, dtype=bool)[candidates]]
+            return candidates
         if isinstance(self._rng, np.random.Generator):
             candidates = _geometric_candidates(self._rng, num_markers, probability)
             if alive is not None:
@@ -974,6 +1115,58 @@ class MonteCarloCollisions:
         if alive is not None:
             candidate_mask &= xp.asarray(alive, dtype=bool)
         return xp.where(candidate_mask)[0]
+
+    @method(
+        equations={
+            "parameter": r"\sigma_k \to (1 + \theta_k)\,\sigma_k",
+            "score": r"s_k = \frac{\partial}{\partial\theta_k}\ln P(\text{draw}) = \begin{cases} 1 & \text{process } k \\ -\dfrac{\nu_k}{\nu_{\max} - \sum_j \nu_j} & \text{null collision} \\ 0 & \text{another process} \end{cases}",
+            "derivative": r"\frac{\partial}{\partial\theta_k}\Big\langle \sum_i w_i\,g_i \Big\rangle = \Big\langle \sum_i w_i\,g_i\,S_{k,i} \Big\rangle, \qquad S_{k,i} = \sum_{\text{draws of } i \text{ and its ancestors}} s_k",
+        },
+        assumptions=(
+            r"a candidate draws process $k$ with probability $\nu_k/\nu_{\max}$ and the null collision with $1 - \sum_j\nu_j/\nu_{\max}$; $\nu_{\max}$ and the candidates do not depend on $\theta$, so only candidates change a score",
+            r"the mean of $s_k$ over the draws is zero; its variance per draw is $\frac{\nu_k}{\nu_{\max}}\big(1 + \frac{\nu_k}{\nu_{\max} - \sum_j\nu_j}\big)$. A marker whose frequency reaches the bound never draws the null collision and its score is biased, so `collide` raises $\nu_{\max}$ of a species with a watched process by `score_headroom` (2): twice the candidates, and the null term at most doubles the variance",
+            r"the derivative is at fixed fields: a marker's own history and that of its ancestors, whose scores the products inherit (the caller's task, see `ScoreRecord`); the response of a self-consistent field is not in it",
+            r"a boosted process enters with the frequency it is drawn with; with `collide_now` (no bound) there are no scores",
+        ),
+        references=(
+            "Rief, Ann. Nucl. Energy 11, 455 (1984) (differential operator sampling)",
+            "Glynn, Commun. ACM 33, 75 (1990) (likelihood ratio gradient estimation)",
+        ),
+    )
+    def _score_events(
+        self,
+        processes: Sequence[CollisionProcess],
+        candidates: Array,
+        chosen: Array,
+        frequencies: Sequence[Array],
+        total: Array,
+        nu_max: float,
+    ) -> ScoreEvents | None:
+        """Return the score changes of the ``candidates`` for the watched processes.
+
+        ``chosen`` is the index of the process each candidate drew (-1: the
+        null collision), ``frequencies`` the frequency of each process at the
+        candidates and ``total`` their sum.
+        """
+        if not self._score_names:
+            return None
+        index_of = {process.name: index for index, process in enumerate(processes)}
+        if not set(self._score_names) & set(index_of):
+            return None
+        null = chosen < 0
+        room = xp.where(null, nu_max - total, 1.0)
+        values = xp.zeros((len(self._score_names), int(candidates.shape[0])))
+        for row, name in enumerate(self._score_names):
+            index = index_of.get(name)
+            if index is None:
+                continue
+            values[row] = xp.where(
+                chosen == index,
+                1.0,
+                xp.where(null, -frequencies[index] / room, 0.0),
+            )
+        changed = xp.nonzero(xp.any(values != 0.0, axis=0))[0]
+        return ScoreEvents(candidates[changed], values[:, changed])
 
     def _collide_candidates(
         self,
@@ -987,12 +1180,14 @@ class MonteCarloCollisions:
         created: dict[str, list[NewMarkers]],
         diagnostics: MCCDiagnostics,
         consumed: dict[str, list[NewMarkers]] | None = None,
-    ) -> None:
+    ) -> ScoreEvents | None:
         """Collide the ``candidates`` with a real or the null process.
 
         The process is drawn against ``nu_max``, so a candidate whose real
         frequency is lower may draw the null collision; with ``nu_max=None``
-        every candidate collides with a real process.
+        every candidate collides with a real process. Returns the score
+        changes of the candidates when processes of the species are watched
+        (and there is a bound), else None.
         """
         processes = self._processes[species]
         num_candidates = int(candidates.shape[0])
@@ -1027,8 +1222,11 @@ class MonteCarloCollisions:
         relative_stack = incident[None, :, :] - neutral_stack[process_background]
         speed_stack = xp.sqrt(xp.sum(relative_stack**2, axis=-1))
 
+        # the frequencies the processes are drawn with: a boosted process
+        # counts ``boost`` times
         frequencies = [
-            self.process_frequency(
+            process.boost
+            * self.process_frequency(
                 species,
                 process,
                 speed_stack[index],
@@ -1040,15 +1238,25 @@ class MonteCarloCollisions:
         # proportion to its frequency where the marker is.
         scale = sum(frequencies) if nu_max is None else nu_max
         cumulative = xp.zeros(num_candidates)
-        selection = self._rng.random(num_candidates) * scale
+        uniform = (
+            _kronecker(self._rng, num_candidates)
+            if self._stratified
+            else self._rng.random(num_candidates)
+        )
+        selection = uniform * scale
         chosen = xp.full(num_candidates, -1, dtype=int)
         for index, frequency in enumerate(frequencies):
             cumulative = cumulative + frequency
             chosen = xp.where((chosen < 0) & (selection < cumulative), index, chosen)
+        scores = None
         if nu_max is None:
             # Rounding can leave a draw just above the sum: the last process.
             chosen = xp.where(chosen < 0, len(processes) - 1, chosen)
             nu_max = xp.inf
+        else:
+            scores = self._score_events(
+                processes, candidates, chosen, frequencies, cumulative, nu_max
+            )
         violations = int(xp.count_nonzero(cumulative > nu_max * (1.0 + 1e-9)))
         diagnostics.bound_violations = violations
         if violations and not self._warned_bound:
@@ -1066,21 +1274,47 @@ class MonteCarloCollisions:
             diagnostics.counts[process.name] = int(local.shape[0])
             if local.shape[0] == 0:
                 continue
-            with sp.region("plasmacoll.collide_process", tags=PROFILE_TAGS):
-                self._collide_process(
-                    species=species,
-                    process=process,
-                    marker_indices=candidates[local],
-                    positions=positions,
-                    velocities=velocities,
-                    weights=weights,
-                    neutral_velocities=neutral_stack[process_background[index]][local],
-                    removed=removed,
-                    created=created,
-                    relative=relative_stack[index][local],
-                    speed=speed_stack[index][local],
-                    consumed=consumed,
-                )
+
+            def collide(local: Array, scale: float, process=process, index=index):
+                with sp.region("plasmacoll.collide_process", tags=PROFILE_TAGS):
+                    self._collide_process(
+                        species=species,
+                        process=process,
+                        marker_indices=candidates[local],
+                        positions=positions,
+                        velocities=velocities,
+                        weights=weights,
+                        neutral_velocities=neutral_stack[process_background[index]][
+                            local
+                        ],
+                        removed=removed,
+                        created=created,
+                        relative=relative_stack[index][local],
+                        speed=speed_stack[index][local],
+                        consumed=consumed,
+                        weight_scale=scale,
+                    )
+
+            if process.boost == 1.0:
+                collide(local, 1.0)
+                continue
+            # Forced collisions: every event makes products of weight w / boost;
+            # the incident marker collides in one event out of ``boost`` and is
+            # put back as it was in the others.
+            real = self._rng.random(int(local.shape[0])) < 1.0 / process.boost
+            forced = local[~real]
+            local = local[real]
+            diagnostics.counts[process.name] = int(local.shape[0])
+            diagnostics.forced[process.name] = int(forced.shape[0])
+            if forced.shape[0]:
+                rows = candidates[forced]
+                kept = xp.array(velocities[rows], copy=True)
+                collide(forced, 1.0 / process.boost)
+                velocities[rows] = kept
+                removed[rows] = False
+            if local.shape[0]:
+                collide(local, 1.0 / process.boost)
+        return scores
 
     def _products_energy(self, created: Mapping[str, list[NewMarkers]]) -> float:
         """Return the kinetic energy (J) of the markers the collisions created."""
@@ -1144,6 +1378,7 @@ class MonteCarloCollisions:
                     product_weights
                     if product == species
                     else xp.array(product_weights, copy=True),
+                    parents if product == species else xp.array(parents, copy=True),
                 )
             )
             diagnostics.energy_change += _kinetic_energy(
@@ -1185,6 +1420,8 @@ class MonteCarloCollisions:
         ]
         normals = self._rng.standard_normal((3 * plan.num_backgrounds, num))
         uniforms = self._rng.random((6, num))
+        if self._stratified:
+            uniforms[0] = _kronecker(self._rng, num)
         # the last slots of the counts: null collisions, bound violations, products
         counts = xp.zeros(plan.num_processes + 3, dtype=xp.int64)
         parents = xp.empty(num, dtype=xp.int64)
@@ -1284,6 +1521,8 @@ class MonteCarloCollisions:
         ]
         normals = self._rng.standard_normal((3 * plan.num_backgrounds, num))
         uniforms = self._rng.random((6, num))
+        if self._stratified:
+            uniforms[0] = _kronecker(self._rng, num)
         counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
         parents = np.empty(num, dtype=np.int64)
         electrons = np.empty((3, num))
@@ -1378,8 +1617,9 @@ class MonteCarloCollisions:
 
         Returns:
             The new velocities, the removed markers, the created markers per
-            product species, the collision counters and the neutrals consumed
-            per background.
+            product species (with the rows of their parents), the collision
+            counters, the neutrals consumed per background and, when processes
+            of the species are watched, the score changes of its markers.
 
         Raises:
             ValueError: If ``velocities`` does not have three components.
@@ -1412,6 +1652,9 @@ class MonteCarloCollisions:
         nu_max = self.frequency_bound(species, max_relative_speeds)
         if nu_max <= 0.0:
             return MCCResult(velocities, removed, created, diagnostics)
+        if any(process.name in self._score_names for process in processes):
+            # room for the null collisions the scores are read from
+            nu_max *= self._score_headroom
 
         probability = 1.0 - float(np.exp(-nu_max * dt))
         diagnostics.collision_probability = probability
@@ -1434,9 +1677,8 @@ class MonteCarloCollisions:
             # No compaction of the candidates (it would wait for the device): they
             # come from the gaps of a host generator, dead ones are skipped by the
             # kernel, which reads ``alive``.
-            candidates = xp.asarray(
-                _geometric_candidates(self._candidate_rng, num_markers, probability)
-            )
+            draw = _systematic_candidates if self._stratified else _geometric_candidates
+            candidates = xp.asarray(draw(self._candidate_rng, num_markers, probability))
         else:
             candidates = self._select_candidates(num_markers, probability, alive)
             candidates = xp.asarray(candidates)
@@ -1466,7 +1708,7 @@ class MonteCarloCollisions:
         mass = self._masses[species]
         candidate_weights = weights[candidates]
         before = _kinetic_energy(mass, candidate_weights, velocities[candidates])
-        self._collide_candidates(
+        scores = self._collide_candidates(
             species,
             positions,
             velocities,
@@ -1484,7 +1726,7 @@ class MonteCarloCollisions:
             - before
             + self._products_energy(created)
         )
-        return MCCResult(velocities, removed, created, diagnostics, consumed)
+        return MCCResult(velocities, removed, created, diagnostics, consumed, scores)
 
     def kernel_plan(self, species: str) -> _KernelPlan | None:
         """Return the arrays of the compiled collision step of ``species``, or None.
@@ -1495,7 +1737,8 @@ class MonteCarloCollisions:
         processes of the kinds ``elastic`` and ``excitation`` (no products),
         ``backscatter`` (no products) and ``ionization`` by the species itself
         (an ``electron`` of the species and one ``ion`` species for all). Other
-        species collide through the array operations of `collide`.
+        species collide through the array operations of `collide`, as do
+        species with a boosted or a watched (``scores``) process.
         """
         if species not in self._kernel_plans:
             self._kernel_plans[species] = _KernelPlan.build(self, species)
@@ -1509,6 +1752,7 @@ class MonteCarloCollisions:
         incident: Iterable[str] | None = None,
         consumed: dict[str, list[NewMarkers]] | None = None,
         untracked: dict[str, list[NewMarkers]] | None = None,
+        scores: ScoreRecord | None = None,
     ) -> dict[str, MCCDiagnostics]:
         """Collide every species in ``species`` for one time step ``dt`` (s), in place.
 
@@ -1533,6 +1777,11 @@ class MonteCarloCollisions:
                 raising: where and with which velocity they were born (e.g.
                 the ions of test electrons, for an ionization map), without
                 simulating them.
+            scores: If given, it receives the score changes of every species
+                that collided and, per product species, the parents of the new
+                markers in the order they were added (`ScoreRecord`); the
+                rows are those of the marker sets before the products were
+                added.
 
         Returns:
             The collision counters of every species that collided.
@@ -1543,6 +1792,9 @@ class MonteCarloCollisions:
         """
         diagnostics: dict[str, MCCDiagnostics] = {}
         pending: dict[str, list[NewMarkers]] = {}
+        parents: dict[str, list[tuple[str, Array]]] = {}
+        if scores is not None:
+            scores.names = self._score_names
         colliding = None if incident is None else set(incident)
         for name in self._processes:
             if name not in species or (colliding is not None and name not in colliding):
@@ -1561,6 +1813,11 @@ class MonteCarloCollisions:
                 markers.remove(result.removed)
             for product, batches in result.created.items():
                 pending.setdefault(product, []).extend(batches)
+                parents.setdefault(product, []).extend(
+                    (name, batch.parents) for batch in batches
+                )
+            if scores is not None and result.scores is not None:
+                scores.events[name] = result.scores
             if consumed is not None:
                 for background, batches in result.consumed.items():
                     consumed.setdefault(background, []).extend(batches)
@@ -1580,6 +1837,8 @@ class MonteCarloCollisions:
                 velocities=xp.concatenate([batch.velocities for batch in batches]),
                 weights=xp.concatenate([batch.weights for batch in batches]),
             )
+            if scores is not None:
+                scores.births[product] = parents[product]
         return diagnostics
 
     @method(
@@ -1657,6 +1916,10 @@ class MonteCarloCollisions:
         )
         if candidates.shape[0] == 0 or not self._processes.get(species):
             return MCCResult(velocities, removed, created, diagnostics)
+        if any(process.boost != 1.0 for process in self._processes[species]):
+            raise ValueError(
+                "collide_now draws real collisions: it takes no boosted process"
+            )
         if velocities.ndim != 2 or velocities.shape[1] != 3:
             raise ValueError(
                 "Monte Carlo collisions need three velocity components per marker, "
@@ -1693,6 +1956,16 @@ class MonteCarloCollisions:
     def backgrounds(self) -> dict[str, NeutralBackground]:
         """Return the neutral backgrounds by name."""
         return dict(self._backgrounds)
+
+    @property
+    def score_names(self) -> tuple[str, ...]:
+        """Return the watched processes, the rows of the score values."""
+        return self._score_names
+
+    @property
+    def sampling(self) -> str:
+        """Return how the candidates and their process are drawn (`SAMPLING`)."""
+        return "stratified" if self._stratified else "random"
 
     @property
     def species_masses(self) -> dict[str, float]:
@@ -1737,6 +2010,8 @@ class _KernelPlan:
         """The plan of ``species``, or None where the kernel does not apply."""
         processes = collisions._processes.get(species, ())
         if not processes:
+            return None
+        if any(p.boost != 1.0 or p.name in collisions._score_names for p in processes):
             return None
         backgrounds = list(dict.fromkeys(p.background for p in processes))
         ion_species = set()
