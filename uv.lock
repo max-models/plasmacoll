@@ -1003,7 +1003,7 @@ toml = [
 [[package]]
 name = "cunumpy"
 version = "0.8.0"
-source = { git = "https://github.com/max-models/cunumpy?branch=devel#769fae60602622654fe93e76c34ec7f1fc709ff7" }
+source = { git = "https://github.com/max-models/cunumpy?branch=devel#4a6d80b853852922044ba50abb043ebde5752b29" }
 dependencies = [
     { name = "array-api-compat" },
     { name = "maybempi" },
