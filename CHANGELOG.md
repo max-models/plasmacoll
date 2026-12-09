@@ -6,6 +6,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- PLACEHOLDER collision data for titanium in `METAL_COLLISION_DATA`, so
+  `metal_collision_set("Ti")` gives a titanium-like target next to copper (the mass and the
+  ionization energies are checked, the rest are guesses of Cu's size).
 - `species(name)` (`plasmacoll.species`): the symbol, mass and charge of a species named
   as PlasmaPy names it (`"e-"`, `"H-"`, `"Ar+"`, `"He-4 2+"`, `"D"`, `"alpha"`, with
   `mass_number` and `charge_number`), with PlasmaPy's masses bit for bit, from a table of the
