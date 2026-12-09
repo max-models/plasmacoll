@@ -18,9 +18,10 @@ from plasmacoll import (
     vhs_cross_section,
 )
 from plasmacoll.argon import ARGON_MASS
-from plasmacoll.constants import ELECTRON_MASS
+from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS
 from plasmacoll.metals import (
     LOTZ_CONSTANT,
+    METAL_COLLISION_DATA,
     METAL_MASSES,
     METAL_OUTER_SUBSHELLS,
     lotz_table,
@@ -130,7 +131,8 @@ def test_vhs_is_a_hard_sphere_at_omega_one_half() -> None:
     )
 
 
-def test_the_metal_tables_have_their_thresholds_and_signs() -> None:
+@pytest.mark.parametrize("element", ["Cu", "Ti"])
+def test_the_metal_tables_have_their_thresholds_and_signs(element: str) -> None:
     from plasmacoll.metals import (
         METAL_COLLISION_DATA,
         metal_charge_transfer_cross_section,
@@ -141,20 +143,20 @@ def test_the_metal_tables_have_their_thresholds_and_signs() -> None:
         resonant_charge_exchange_cross_section,
     )
 
-    data = METAL_COLLISION_DATA["Cu"]
-    excitation = metal_excitation_cross_section("Cu")
+    data = METAL_COLLISION_DATA[element]
+    excitation = metal_excitation_cross_section(element)
     assert excitation.threshold == data.excitation_energy
     assert float(excitation(xp.asarray([3.0]))[0]) == 0.0
     assert float(excitation(xp.asarray([12.0]))[0]) > 0.0
-    elastic = metal_elastic_cross_section("Cu")
+    elastic = metal_elastic_cross_section(element)
     assert float(elastic(xp.asarray([0.0]))[0]) == pytest.approx(data.elastic[0])
-    gas = metal_gas_elastic_cross_section("Cu")
+    gas = metal_gas_elastic_cross_section(element)
     low, high = (float(v) for v in gas(xp.asarray([0.01, 10.0])))
     assert low > high > 0.0
-    assert float(penning_cross_section("Cu")(xp.asarray([0.03]))[0]) == data.penning
-    transfer = metal_charge_transfer_cross_section("Cu")
+    assert float(penning_cross_section(element)(xp.asarray([0.03]))[0]) == data.penning
+    transfer = metal_charge_transfer_cross_section(element)
     assert float(transfer(xp.asarray([1.0]))[0]) == data.charge_exchange
-    resonant = resonant_charge_exchange_cross_section("Cu")
+    resonant = resonant_charge_exchange_cross_section(element)
     values = xp.to_numpy(resonant(xp.asarray([0.1, 1.0, 1000.0])))
     assert np.all(np.diff(values) < 0.0) and values[-1] > 0.0
     assert values[1] == pytest.approx(data.resonant[0] ** 2, rel=1e-3)
@@ -188,6 +190,14 @@ def _set_operator(processes) -> MonteCarloCollisions:
         NeutralBackground("Cu+", 1.0e17, 0.0, METAL_MASSES["Cu"]),
     ]
     return MonteCarloCollisions(masses, backgrounds, processes, seed=3)
+
+
+def test_the_titanium_set_has_its_mass_and_species() -> None:
+    processes = metal_collision_set("Ti", gas_neutral="Ar")
+    assert set(processes) == {"e", "Ti", "Ti+", "Ar+"}
+    assert METAL_COLLISION_DATA["Ti"].mass_u * ATOMIC_MASS == pytest.approx(
+        METAL_MASSES["Ti"]
+    )
 
 
 def test_the_set_builds_a_monte_carlo_operator() -> None:

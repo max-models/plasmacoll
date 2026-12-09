@@ -28,7 +28,7 @@ incident species: electron momentum transfer and lumped excitation of the atom
 thermalization of the sputtered atoms in the gas (variable hard spheres,
 `vhs_cross_section`), Penning ionization by argon metastables, the charge
 transfer ``Ar+ + M -> Ar + M+`` and the resonant charge exchange of ``M+`` in
-its own vapour. Copper only so far: a metal is one entry of
+its own vapour. Copper and titanium so far: a metal is one entry of
 `METAL_COLLISION_DATA`, whose numbers are PLACEHOLDERS except the masses and
 ionization energies.
 """
@@ -344,6 +344,14 @@ ARGON_VHS = (4.17e-10, 0.81)
 #: transfer and the resonant Cu+ + Cu charge exchange (guessed sizes). Replace by the
 #: LXCat SIGLO e + Cu set (`plasmacoll.cross_sections.read_lxcat`), measured Penning
 #: rates and charge-transfer data.
+#:
+#: Ti, all PLACEHOLDERS but the mass: the lumped excitation at the 3d2 4s4p resonance
+#: levels near 3.4 eV (the 364-365 nm lines) with a guessed summed oscillator strength;
+#: the electron momentum transfer and the Penning and charge-transfer cross sections of
+#: Cu's size; the VHS diameter Cu's scaled by the atomic radii (147 pm against 128 pm);
+#: the resonant Ti+ + Ti charge exchange a little larger than Cu's (lower ionization
+#: energy). Enough for a titanium-like target in a model (its sputter and self-sputter
+#: yields are in `plasmacoll.surfaces`), not for a titanium result.
 METAL_COLLISION_DATA: dict[str, MetalCollisionData] = {
     "Cu": MetalCollisionData(
         symbol="Cu",
@@ -356,6 +364,18 @@ METAL_COLLISION_DATA: dict[str, MetalCollisionData] = {
         penning=8.0e-19,
         charge_exchange=5.0e-20,
         resonant=(7.75e-10, 3.3e-11),
+    ),
+    "Ti": MetalCollisionData(
+        symbol="Ti",
+        mass_u=47.867,
+        excitation_energy=3.4,
+        oscillator_strength=0.5,
+        elastic=(5.0e-19, 5.0),
+        diameter=3.4e-10,
+        omega=0.75,
+        penning=8.0e-19,
+        charge_exchange=5.0e-20,
+        resonant=(8.5e-10, 3.6e-11),
     ),
 }
 
