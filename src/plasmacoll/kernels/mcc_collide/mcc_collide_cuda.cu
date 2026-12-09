@@ -11,6 +11,9 @@
 //    `energy_change[0]` is summed per warp;
 //  * `counts` and `energy_change` must be zeroed before the launch.
 // The candidates are distinct markers, so the velocity writes do not race.
+// A template over the element type Real of the velocity rows (float or double, the
+// markers' precision, deduced by cunumpy's CudaKernelTemplate); the arithmetic is
+// in double for both.
 #include "cunumpy/array_view.cuh"
 #include "cunumpy/atomic.cuh"
 
@@ -78,11 +81,12 @@ __device__ void mcc_direction(long long model, double energy_ev, double u1, doub
     out[2] = cos_chi * gz + a * fz + b * sz;
 }
 
-extern "C" __global__
+template <typename Real>
+__global__
 void mcc_collide(
-    Array1D<double> vx_all,
-    Array1D<double> vy_all,
-    Array1D<double> vz_all,
+    Array1D<Real> vx_all,
+    Array1D<Real> vy_all,
+    Array1D<Real> vz_all,
     Array1D<double> weights,
     Array1D<long long> candidates,
     Array2D<double> normals,
@@ -122,7 +126,7 @@ void mcc_collide(
     if (c < candidates.shape[0]) {
         const long long i = candidates(c);
         if (alive.shape[0] == 0 || alive(i) != 0) {
-            const double vx = vx_all(i), vy = vy_all(i), vz = vz_all(i);
+            const double vx = (double)vx_all(i), vy = (double)vy_all(i), vz = (double)vz_all(i);
             const double selection = uniforms(0, c) * nu_max;
             double cumulative = 0.0;
             long long chosen = -1;
@@ -206,7 +210,7 @@ void mcc_collide(
                 }
                 change = 0.5 * mass * weights(i) *
                          (nx * nx + ny * ny + nz * nz - vx * vx - vy * vy - vz * vz);
-                vx_all(i) = nx; vy_all(i) = ny; vz_all(i) = nz;
+                vx_all(i) = (Real)nx; vy_all(i) = (Real)ny; vz_all(i) = (Real)nz;
             }
         }
     }

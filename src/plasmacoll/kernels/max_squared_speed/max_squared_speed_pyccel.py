@@ -12,7 +12,13 @@ import from ``pyccel``, so the module also imports where Pyccel is missing (Pyod
 
 # mypy: ignore-errors
 
+from typing import TypeVar
+
 from numpy import zeros
+
+#: The element type of the velocity rows: float32 or float64 storage (the markers'
+#: precision), the arithmetic in float64 for both (every load is converted with ``float``).
+S = TypeVar("S", "float32", "float64")  # noqa: F821 -- Pyccel types
 
 #: Fewest markers worth splitting over the threads.
 MIN_PARALLEL_MARKERS = 20000
@@ -20,9 +26,7 @@ MIN_PARALLEL_MARKERS = 20000
 CHUNKS = 64
 
 
-def _chunk_max(
-    vx: "float[:]", vy: "float[:]", vz: "float[:]", chunk: int, size: int
-) -> float:
+def _chunk_max(vx: "S[:]", vy: "S[:]", vz: "S[:]", chunk: int, size: int) -> float:
     """Return the largest squared speed of chunk ``chunk`` of ``size`` markers (0 for none).
 
     A conditional expression, not ``max`` (a call in Pyccel's C), and no branch.
@@ -34,12 +38,15 @@ def _chunk_max(
         last = num_markers
     largest = 0.0
     for i in range(first, last):
-        square = vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i]
+        x = float(vx[i])
+        y = float(vy[i])
+        z = float(vz[i])
+        square = x * x + y * y + z * z
         largest = square if square > largest else largest  # noqa: FURB136
     return largest
 
 
-def max_squared_speed(vx: "float[:]", vy: "float[:]", vz: "float[:]") -> float:
+def max_squared_speed(vx: "S[:]", vy: "S[:]", vz: "S[:]") -> float:
     """Return ``max(vx^2 + vy^2 + vz^2)`` (0 for no markers)."""
     num_markers = vx.shape[0]
     num_chunks = CHUNKS

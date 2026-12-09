@@ -106,6 +106,49 @@ def test_max_squared_speed_kernel_matches_numpy(count) -> None:
     assert values == pytest.approx([expected, expected], rel=1.0e-14)
 
 
+def test_mcc_kernel_takes_float32_velocities() -> None:
+    """float32 velocity rows (the markers' precision): the float64 step, rounded to float32.
+
+    Every load is converted to float64, so the step differs from the float64 one by the
+    rounding of the stored velocities only.
+    """
+    mcc = _operator("vahedi_surendra", "uniform")
+    plan = mcc.kernel_plan("e")
+    rng = np.random.default_rng(4)
+    num, num_candidates = 500, 200
+    start = (rng.standard_normal((3, num)) * 3.0e6).astype(np.float32)
+    weights = rng.uniform(0.5, 1.5, num)
+    candidates = np.sort(rng.choice(num, num_candidates, replace=False)).astype(
+        np.int64
+    )
+    normals = rng.standard_normal((3 * plan.num_backgrounds, num_candidates))
+    uniforms = rng.random((6, num_candidates))
+    nu_max = mcc.frequency_bound(
+        "e", float(np.sqrt(np.max(np.sum(start**2.0, axis=0)))) + 1e5
+    )
+    results = {}
+    for dtype in (np.float32, np.float64):
+        velocities = start.astype(dtype)
+        counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        parents = np.empty(num_candidates, dtype=np.int64)
+        electrons, ions = np.empty((3, num_candidates)), np.empty((3, num_candidates))
+        energy = np.zeros(1)
+        made = MCC_COLLIDE(
+            velocities[0], velocities[1], velocities[2], weights, candidates,
+            normals, uniforms, nu_max, M_E, *plan.arguments,
+            counts, parents, electrons, ions, energy,
+        )  # fmt: skip
+        results[dtype] = (velocities, counts, electrons[:, :made], energy)
+    single, double = results[np.float32], results[np.float64]
+    assert single[0].dtype == np.float32
+    np.testing.assert_allclose(single[0], double[0].astype(np.float32), rtol=1e-6)
+    np.testing.assert_array_equal(single[1], double[1])
+    np.testing.assert_allclose(single[2], double[2], rtol=1e-12)
+    np.testing.assert_allclose(single[3], double[3], rtol=1e-6)
+    MAX = MAX_SQUARED_SPEED(start[0], start[1], start[2])
+    assert MAX == pytest.approx(float(np.max(np.sum(start.astype(float) ** 2, axis=0))))
+
+
 def test_geometric_candidates_are_bernoulli_draws() -> None:
     """Every marker is a candidate with the same probability, independently."""
     rng = np.random.default_rng(3)

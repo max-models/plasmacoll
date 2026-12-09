@@ -11,6 +11,11 @@ are drawn outside, so the kernel is deterministic.
 # mypy: ignore-errors
 
 from math import atan, cos, pi, sin, sqrt, tan
+from typing import TypeVar
+
+#: The element type of the velocity rows: float32 or float64 storage (the markers'
+#: precision), the arithmetic in float64 for both (every load is converted with ``float``).
+S = TypeVar("S", "float32", "float64")  # noqa: F821 -- Pyccel types
 
 ELEMENTARY_CHARGE = 1.602176634e-19
 HARTREE_EV = 27.211386245988
@@ -125,9 +130,9 @@ def _direction(
 
 
 def mcc_collide(
-    vx_all: "float[:]",
-    vy_all: "float[:]",
-    vz_all: "float[:]",
+    vx_all: "S[:]",
+    vy_all: "S[:]",
+    vz_all: "S[:]",
     weights: "float[:]",
     candidates: "int64[:]",
     normals: "float[:,:]",
@@ -177,9 +182,9 @@ def mcc_collide(
     num_products = 0
     for c in range(num_candidates):
         i = candidates[c]
-        vx = vx_all[i]
-        vy = vy_all[i]
-        vz = vz_all[i]
+        vx = float(vx_all[i])
+        vy = float(vy_all[i])
+        vz = float(vz_all[i])
         selection = uniforms[0, c] * nu_max
         cumulative = 0.0
         chosen = -1
