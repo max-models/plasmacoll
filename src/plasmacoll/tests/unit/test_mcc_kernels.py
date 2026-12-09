@@ -114,6 +114,7 @@ def test_mcc_kernel_takes_float32_velocities() -> None:
     """
     mcc = _operator("vahedi_surendra", "uniform")
     plan = mcc.kernel_plan("e")
+    assert plan is not None
     rng = np.random.default_rng(4)
     num, num_candidates = 500, 200
     start = (rng.standard_normal((3, num)) * 3.0e6).astype(np.float32)
