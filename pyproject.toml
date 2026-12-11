@@ -52,6 +52,9 @@ optional-dependencies.test = [ "astropy", "methodcard[symbolic]", "pytest", "pyt
 optional-dependencies.units = [ "astropy" ]
 urls."Source" = "https://github.com/max-models/plasmacoll"
 
+[project.entry-points."cunumpy.kernels"]
+plasmacoll = "plasmacoll.kernels"
+
 [project.entry-points."scope_profiler.opt_in_tags"]
 plasmacoll = "plasmacoll"
 
