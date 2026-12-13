@@ -457,10 +457,18 @@ def _kronecker(rng: Any, num: int) -> Array:
 
 
 def _kinetic_energy(mass: float, weights: Array, velocities: Array) -> float:
-    """Return ``sum w m v^2 / 2`` (J) of marker-major ``velocities``."""
+    """Return ``sum w m v^2 / 2`` (J) of marker-major ``velocities``.
+
+    On a device a device scalar, which the caller reads back when it needs the
+    number (several of them in one transfer, not one wait each).
+    """
     if velocities.shape[0] == 0:
         return 0.0
-    return float(0.5 * mass * xp.sum(weights * xp.sum(velocities**2, axis=1)))
+    module = xp.get_array_module(
+        weights
+    )  # its own sum: a device scalar stays on the device
+    energy = 0.5 * mass * module.sum(weights * module.sum(velocities**2, axis=1))
+    return energy if xp.is_gpu(energy) else float(energy)
 
 
 class MonteCarloCollisions:
@@ -1453,7 +1461,10 @@ class MonteCarloCollisions:
         for axis, copy in enumerate(copied):
             if copy:
                 rows[axis] = components[axis]
-        host_counts = xp.to_numpy(counts)
+        # the counts and the energy change in one transfer (a readback waits for the device)
+        packed = xp.to_numpy(xp.concatenate([counts.astype(xp.float64), energy]))
+        host_counts = packed[:-1].astype(np.int64)
+        host_energy = packed[-1:]
         made = int(host_counts[-1])
         if made:  # the products were appended in any order: sort by their parent
             order = xp.argsort(parents[:made])
@@ -1469,7 +1480,7 @@ class MonteCarloCollisions:
             parents,
             electrons,
             ions,
-            xp.to_numpy(energy),
+            host_energy,
             int(host_counts[-1]),
             created,
             diagnostics,
