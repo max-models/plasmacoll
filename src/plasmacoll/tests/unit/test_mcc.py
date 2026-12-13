@@ -540,7 +540,7 @@ def test_kernel_matches_the_array_operations(species: str) -> None:
             )
             for name, count in result.diagnostics.counts.items():
                 counts[name] = counts.get(name, 0) + count
-            energy += result.diagnostics.energy_change
+            energy += float(xp.to_numpy(result.diagnostics.energy_change))
             products += sum(
                 int(batch.weights.shape[0])
                 for batches in result.created.values()
