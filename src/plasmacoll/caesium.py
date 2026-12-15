@@ -15,13 +15,14 @@ The data, and how good they are:
 =================  ======================================================  ===========
 process            cross section                                           status
 =================  ======================================================  ===========
-e + Cs -> Cs+      Lotz, Z. Phys. 216, 241 (1968), 6s shell at the NIST    fit
-                   ionization energy 3.893906 eV
-Cs + H2 elastic    hard spheres, Cs van der Waals radius 3.43 A (Mantina    placeholder
-                   et al., J. Phys. Chem. A 113, 5806 (2009)), H2 kinetic
-                   diameter 2.89 A (Breck, Zeolite Molecular Sieves, 1974)
+e + Cs -> Cs+      Lotz 6s shell plus the measured 5p6 autoionization      measured + fit
+                   cross section (Borovik and Kupliauskiene 2009; peak
+                   4.8e-16 cm^2 at 14.7 eV, threshold 12.31 eV)
+Cs + H2 elastic    van der Waals sigma ~ v^-2/5 (Rothe and Bernstein 1959),   data-calibrated
+                   rate 3.3e5 s^-1 at 5e19 m^-3 and 1200 K (Gutser et al.
+                   2011, Table 1)
 Cs+ + H2 elastic   Langevin capture, H2 polarizability 0.8045 A^3 (CRC      model
-                   Handbook)
+                   Handbook), rate 7.4e4 s^-1 in Gutser et al. 2011
 =================  ======================================================  ===========
 
 The Lotz cross section of the 6s electron peaks at about 1.1e-19 m^2 near
@@ -39,23 +40,31 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import numpy as np
 from methodcard import Rule, method
 
 from plasmacoll.background import NeutralBackground, Profile
 from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS, ELEMENTARY_CHARGE
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.mcc import MonteCarloCollisions
-from plasmacoll.metals import LotzSubshell, lotz_table
+from plasmacoll.metals import LotzSubshell, lotz_cross_section
 from plasmacoll.process import CollisionProcess
 from plasmacoll.units import to_unit
 
 __all__ = [
     "CAESIUM_IONIZATION_ENERGY",
     "CAESIUM_MASS",
-    "CS_H2_HARD_SPHERE_CROSS_SECTION",
+    "CS_AUTOIONIZATION_PEAK",
+    "CS_AUTOIONIZATION_PEAK_ENERGY",
+    "CS_AUTOIONIZATION_THRESHOLD",
+    "GUTSER_CS_H2_RATE",
+    "GUTSER_H2_DENSITY",
+    "GUTSER_H2_TEMPERATURE",
     "H2_MASS",
     "H2_POLARIZABILITY",
+    "caesium_autoionization_cross_section",
     "caesium_collisions",
+    "caesium_h2_elastic_cross_section",
     "caesium_h2_elastic_process",
     "caesium_ion_h2_elastic_process",
     "caesium_ionization_cross_section",
@@ -72,10 +81,19 @@ H2_MASS = 2.01588 * ATOMIC_MASS
 CAESIUM_IONIZATION_ENERGY = 3.893906
 #: Polarizability volume of H2 in m^3 (0.8045 A^3, CRC Handbook).
 H2_POLARIZABILITY = 0.8045e-30
-#: Hard-sphere cross section ``pi d^2`` of Cs on H2 in m^2, with ``d`` the mean
-#: of the Cs van der Waals diameter (6.86 A) and the H2 kinetic diameter (2.89 A).
-CS_H2_HARD_SPHERE_CROSS_SECTION = math.pi * (0.5 * (6.86e-10 + 2.89e-10)) ** 2
+#: Gutser et al. (2011), Table 1, reference plasma phase: H2 density [m^-3],
+#: gas temperature [K] and Cs + H2 reaction rate [s^-1].
+GUTSER_H2_DENSITY = 5.0e19
+GUTSER_H2_TEMPERATURE = 1200.0
+GUTSER_CS_H2_RATE = 3.3e5
+#: The measured 5p6 autoionization resonance of e + Cs (Borovik and
+#: Kupliauskiene 2009): threshold and peak energy [eV] and peak cross section [m^2].
+CS_AUTOIONIZATION_THRESHOLD = 12.31
+CS_AUTOIONIZATION_PEAK_ENERGY = 14.7
+CS_AUTOIONIZATION_PEAK = 4.8e-20
+CS_AUTOIONIZATION_WIDTH = 0.9
 _EPSILON_0 = 8.8541878128e-12
+_BOLTZMANN = 1.380649e-23
 
 
 @method(
@@ -92,20 +110,106 @@ _EPSILON_0 = 8.8541878128e-12
     ),
     components=("plasmacoll.metals.lotz_cross_section",),
 )
-def caesium_ionization_cross_section(
+def caesium_autoionization_cross_section(
     max_energy: float = 1.0e4, num: int = 400
 ) -> CrossSection:
-    """Return the Lotz cross section of ``e + Cs -> Cs+ + 2e`` (6s shell) in m^2.
+    """Return a measured-fit 5p6 autoionization contribution to ``e + Cs`` ionization.
+
+    Borovik and Kupliauskiene (2009) measured the autoionization contribution from
+    the 5p6 threshold at 12.31 eV to 16.6 eV, with its maximum 4.8e-16 cm^2 at
+    14.7 eV.  The resonance shape is represented by a Gaussian of that peak and a
+    half width of 0.9 eV, set to zero below the threshold.  It is added to the Lotz
+    6s cross section in `caesium_ionization_cross_section`.
 
     Args:
         max_energy: Last table energy in eV (or a Quantity).
         num: Number of table points.
     """
-    return lotz_table(
-        [LotzSubshell(CAESIUM_IONIZATION_ENERGY, 1)],
-        max_energy=max_energy,
-        num=num,
-        label="e + Cs ionization (Lotz, 6s)",
+    max_energy = to_unit(max_energy, "eV", "max_energy")
+    threshold = CS_AUTOIONIZATION_THRESHOLD
+    energy = np.unique(
+        np.concatenate(
+            [
+                np.geomspace(threshold, max_energy, num),
+                [threshold, CS_AUTOIONIZATION_PEAK_ENERGY],
+            ]
+        )
+    )
+    return CrossSection.from_function(
+        lambda e: np.where(
+            e < threshold,
+            0.0,
+            CS_AUTOIONIZATION_PEAK
+            * np.exp(
+                -(((e - CS_AUTOIONIZATION_PEAK_ENERGY) / CS_AUTOIONIZATION_WIDTH) ** 2)
+            ),
+        ),
+        energy,
+        threshold=threshold,
+        label="e + Cs autoionization (Borovik and Kupliauskiene 2009 fit)",
+    )
+
+
+@method(
+    equations={
+        "lotz": r"\sigma_6s(E) = a\,\frac{\ln(E/P)}{E P}, \qquad P = 3.893906\ \mathrm{eV}, \quad a = 4.5\cdot10^{-14}\ \mathrm{cm^2\,eV^2}",
+        "autoionization": r"\sigma_\mathrm{aut}(E) = \sigma_\mathrm{peak}\exp\left[-\left(\frac{E - E_\mathrm{peak}}{w}\right)^2\right], \qquad E \ge 12.31\ \mathrm{eV}",
+        "total": r"\sigma(E) = \sigma_{6s}(E) + \sigma_\mathrm{aut}(E)",
+        "peak": r"E_\mathrm{peak,6s} = e\,P \approx 10.6\ \mathrm{eV}, \qquad \sigma_{6s,\max} \approx 1.1\cdot10^{-19}\ \mathrm{m}^2",
+    },
+    assumptions=(
+        r"the 6s Lotz shell and a Gaussian fit to the measured 5p6 autoionization resonance (peak $4.8\cdot10^{-16}$ cm$^2$ at 14.7 eV, threshold 12.31 eV, half width 0.9 eV); the fit replaces the Lotz underestimate above about 12 eV",
+    ),
+    references=(
+        "[Lotz, Z. Phys. 216, 241 (1968)](https://doi.org/10.1007/BF01392963)",
+        "NIST Atomic Spectra Database (ionization energy)",
+        "[Borovik and Kupliauskiene, J. Phys. B 42, 165202 (2009)](https://doi.org/10.1088/0953-4075/42/16/165202)",
+    ),
+)
+def caesium_ionization_cross_section(
+    max_energy: float = 1.0e4, num: int = 400
+) -> CrossSection:
+    """Return the ``e + Cs -> Cs+ + 2e`` single-ionization cross section in m^2.
+
+    The Lotz 6s shell plus the measured 5p6 autoionization resonance of Borovik
+    and Kupliauskiene (2009), whose peak at 14.7 eV accounts for the rise above
+    the ~12 eV threshold where the Lotz 6s formula alone is low.
+
+    Args:
+        max_energy: Last table energy in eV (or a Quantity).
+        num: Number of table points.
+    """
+    max_energy = to_unit(max_energy, "eV", "max_energy")
+    subshells = [LotzSubshell(CAESIUM_IONIZATION_ENERGY, 1)]
+    threshold = CS_AUTOIONIZATION_THRESHOLD
+    energy = np.unique(
+        np.concatenate(
+            [
+                np.geomspace(CAESIUM_IONIZATION_ENERGY, max_energy, num),
+                np.linspace(CS_AUTOIONIZATION_THRESHOLD, 17.0, 101),
+                [CAESIUM_IONIZATION_ENERGY, CS_AUTOIONIZATION_PEAK_ENERGY],
+            ]
+        )
+    )
+    energy = energy[energy <= max_energy]
+
+    def sigma(e):
+        e = np.asarray(e, dtype=float)
+        auto = np.where(
+            e < threshold,
+            0.0,
+            CS_AUTOIONIZATION_PEAK
+            * np.exp(
+                -(((e - CS_AUTOIONIZATION_PEAK_ENERGY) / CS_AUTOIONIZATION_WIDTH) ** 2)
+            ),
+        )
+        return lotz_cross_section(e, subshells) + auto
+
+    return CrossSection.from_function(
+        sigma,
+        energy,
+        threshold=CAESIUM_IONIZATION_ENERGY,
+        label="e + Cs ionization (Lotz 6s + measured autoionization)",
     )
 
 
@@ -161,20 +265,70 @@ def caesium_ionization_process(
     )
 
 
+def _maxwell_mean_speed_power(p: float, temperature: float, mass: float) -> float:
+    """Return ``<v^p>`` for a 3D Maxwellian at ``temperature`` (K) and ``mass`` (kg)."""
+    a = math.sqrt(_BOLTZMANN * temperature / mass)
+    return (
+        2.0 ** ((p + 2.0) / 2.0)
+        / math.sqrt(math.pi)
+        * math.gamma((p + 3.0) / 2.0)
+        * a**p
+    )
+
+
+def _van_der_waals_coefficient() -> float:
+    """Return ``C`` in ``sigma(v) = C v^-2/5`` for Cs + H2 (m^2 (m/s)^2/5)."""
+    mu = CAESIUM_MASS * H2_MASS / (CAESIUM_MASS + H2_MASS)
+    rate = GUTSER_CS_H2_RATE / GUTSER_H2_DENSITY
+    mean = _maxwell_mean_speed_power(0.6, GUTSER_H2_TEMPERATURE, mu)
+    return rate / mean
+
+
 @method(
     equations={
-        "hard_spheres": r"\sigma = \pi d^2, \qquad d = \frac{d_\mathrm{Cs} + d_\mathrm{H_2}}{2} = \frac{6.86 + 2.89}{2}\ \text{\AA}",
+        "vdw": r"\sigma(g) = C\,g^{-2/5}, \qquad C = \frac{K_\mathrm{Gutser}}{\langle g^{3/5}\rangle}",
     },
     assumptions=(
-        r"a placeholder: the geometric cross section, isotropic; $d_\mathrm{Cs}$ twice the van der Waals radius 3.43 Å, $d_\mathrm{H_2}$ the kinetic diameter",
+        r"Rothe and Bernstein (1959) van der Waals velocity dependence for alkali atoms on H$_2$, calibrated to the Gutser et al. (2011) Table 1 reaction rate $3.3\cdot10^5$ s$^{-1}$ at $n_\mathrm{H_2} = 5\cdot10^{19}$ m$^{-3}$ and 1200 K; isotropic elastic scattering",
     ),
     references=(
-        "[Mantina et al., J. Phys. Chem. A 113, 5806 (2009)](https://doi.org/10.1021/jp8111556)",
-        "Breck, Zeolite Molecular Sieves (1974)",
+        "[Rothe and Bernstein, J. Chem. Phys. 31, 1619 (1959)](https://doi.org/10.1063/1.1730662)",
+        "[Gutser, Wimmer and Fantz, Plasma Phys. Control. Fusion 53, 105014 (2011)](https://doi.org/10.1088/0741-3335/53/10/105014)",
     ),
 )
+def caesium_h2_elastic_cross_section(
+    max_energy: float = 1.0e4, num: int = 400
+) -> CrossSection:
+    """Return the Cs + H2 elastic cross section from the Rothe-Bernstein v^-2/5 law.
+
+    The coefficient is fixed to the CsFlow3D reaction rate reported by Gutser et
+    al. (2011), Table 1, at their plasma-phase gas conditions (5e19 m^-3, 1200 K).
+
+    Args:
+        max_energy: Last table energy in eV (or a Quantity).
+        num: Number of table points.
+    """
+    max_energy = to_unit(max_energy, "eV", "max_energy")
+    mu = CAESIUM_MASS * H2_MASS / (CAESIUM_MASS + H2_MASS)
+    coefficient = _van_der_waals_coefficient()
+    threshold = 1.0e-4
+
+    def sigma(e):
+        the_e = np.maximum(np.asarray(e, dtype=float), threshold)
+        speed = np.sqrt(2.0 * the_e * ELEMENTARY_CHARGE / mu)
+        return np.maximum(coefficient * speed**-0.4, 0.0)
+
+    energy = np.geomspace(threshold, max_energy, num)
+    return CrossSection.from_function(
+        sigma,
+        energy,
+        threshold=0.0,
+        label="Cs + H2 elastic (Rothe-Bernstein v^-2/5, Gutser 2011 rate)",
+    )
+
+
 def caesium_h2_elastic_process(background: str = "H2") -> CollisionProcess:
-    """Return isotropic hard-sphere scattering of Cs on H2 (a placeholder).
+    """Return isotropic elastic scattering of Cs on H2.
 
     Args:
         background: Name of the H2 background.
@@ -182,9 +336,7 @@ def caesium_h2_elastic_process(background: str = "H2") -> CollisionProcess:
     return CollisionProcess(
         "elastic",
         background,
-        CrossSection.constant(
-            CS_H2_HARD_SPHERE_CROSS_SECTION, label="Cs + H2 hard spheres"
-        ),
+        caesium_h2_elastic_cross_section(),
         name="elastic:Cs-H2",
     )
 
@@ -271,11 +423,11 @@ def caesium_ion_h2_elastic_process(background: str = "H2") -> CollisionProcess:
     },
     assumptions=(
         r"the electrons a Maxwellian background with profiles $n_e(\mathbf x)$, $T_e(\mathbf x)$, not markers; the ionization a `stripping` of the Cs marker into Cs$^+$ of the same weight, the new electron not tracked",
-        r"Cs scatters on H$_2$ as hard spheres, Cs$^+$ by Langevin capture",
+        r"Cs scatters on H$_2$ with the van der Waals $\sigma \propto v^{-2/5}$ law calibrated to Gutser et al. (2011); Cs$^+$ by Langevin capture",
     ),
     components=(
         "plasmacoll.caesium.caesium_ionization_cross_section",
-        "plasmacoll.caesium.caesium_h2_elastic_process",
+        "plasmacoll.caesium.caesium_h2_elastic_cross_section",
         "plasmacoll.caesium.caesium_ion_h2_elastic_process",
     ),
 )
