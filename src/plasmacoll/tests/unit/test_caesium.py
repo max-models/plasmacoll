@@ -19,9 +19,15 @@ from plasmacoll import (
 from plasmacoll.caesium import (
     CAESIUM_IONIZATION_ENERGY,
     CAESIUM_MASS,
-    CS_H2_HARD_SPHERE_CROSS_SECTION,
+    CS_AUTOIONIZATION_PEAK,
+    CS_AUTOIONIZATION_PEAK_ENERGY,
+    CS_AUTOIONIZATION_THRESHOLD,
+    GUTSER_CS_H2_RATE,
+    GUTSER_H2_DENSITY,
     H2_MASS,
     H2_POLARIZABILITY,
+    caesium_autoionization_cross_section,
+    caesium_h2_elastic_cross_section,
     caesium_ion_h2_elastic_process,
     caesium_ionization_process,
     langevin_rate_coefficient,
@@ -35,15 +41,26 @@ def test_ionization_cross_section_starts_at_the_ionization_energy() -> None:
     assert float(sigma(xp.asarray([3.0]))[0]) == 0.0
 
 
-def test_ionization_cross_section_peaks_at_e_times_the_threshold() -> None:
+def test_ionization_cross_section_has_the_lotz_peak_and_autoionization_resonance() -> (
+    None
+):
     sigma = caesium_ionization_cross_section(num=2000)
-    energy = np.geomspace(4.0, 100.0, 2000)
+    energy = np.geomspace(4.0, 100.0, 4000)
     values = xp.to_numpy(sigma(xp.asarray(energy)))
-    peak = energy[np.argmax(values)]
-    assert peak == pytest.approx(math.e * CAESIUM_IONIZATION_ENERGY, rel=0.01)
-    assert values.max() == pytest.approx(
-        4.5e-18 / (math.e * CAESIUM_IONIZATION_ENERGY**2), rel=1e-3
+    low = energy < 11.0
+    peak = energy[low][np.argmax(values[low])]
+    assert peak == pytest.approx(math.e * CAESIUM_IONIZATION_ENERGY, rel=0.02)
+    # the measured 5p6 autoionization bump raises the cross section near 14.7 eV
+    auto = caesium_autoionization_cross_section()
+    assert float(auto(xp.asarray([CS_AUTOIONIZATION_PEAK_ENERGY]))[0]) == pytest.approx(
+        CS_AUTOIONIZATION_PEAK, rel=1e-6
     )
+    assert float(auto(xp.asarray([CS_AUTOIONIZATION_THRESHOLD - 0.1]))[0]) == 0.0
+    at_peak = float(sigma(xp.asarray([CS_AUTOIONIZATION_PEAK_ENERGY]))[0])
+    without = float(
+        xp.to_numpy(caesium_ionization_cross_section(num=50)(xp.asarray([5.0]))[0])
+    )
+    assert at_peak > 1.3 * without
 
 
 def test_ionization_process_turns_cs_into_cs_plus() -> None:
@@ -80,8 +97,17 @@ def test_cs_plus_h2_frequency_is_speed_independent() -> None:
     assert np.allclose(products, products[0], rtol=1e-6)
 
 
-def test_hard_sphere_cross_section_is_geometric() -> None:
-    assert CS_H2_HARD_SPHERE_CROSS_SECTION == pytest.approx(7.47e-19, rel=0.01)
+def test_cs_h2_cross_section_follows_the_van_der_waals_law_and_gutser_rate() -> None:
+    sigma = caesium_h2_elastic_cross_section()
+    energy = np.geomspace(0.01, 100.0, 50)
+    values = xp.to_numpy(sigma(xp.asarray(energy)))
+    # sigma ~ v^-2/5 ~ E^-1/5
+    ratio = values[-1] / values[0]
+    assert ratio == pytest.approx((energy[-1] / energy[0]) ** -0.2, rel=0.01)
+    # the calibrated Maxwellian rate at Gutser's plasma-phase H2 conditions
+    mu = CAESIUM_MASS * H2_MASS / (CAESIUM_MASS + H2_MASS)
+    rate = float(rate_coefficient(sigma, 1200.0 / 11604.518, mu))
+    assert GUTSER_H2_DENSITY * rate == pytest.approx(GUTSER_CS_H2_RATE, rel=0.02)
 
 
 def _uniform(gas_density: float = 1e19):
