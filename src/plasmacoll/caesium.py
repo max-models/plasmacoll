@@ -47,7 +47,7 @@ from plasmacoll.background import NeutralBackground, Profile
 from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS, ELEMENTARY_CHARGE
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.mcc import MonteCarloCollisions
-from plasmacoll.metals import LotzSubshell, lotz_cross_section, lotz_table
+from plasmacoll.metals import LotzSubshell, lotz_cross_section
 from plasmacoll.process import CollisionProcess
 from plasmacoll.units import to_unit
 
@@ -135,10 +135,6 @@ def caesium_autoionization_cross_section(
             ]
         )
     )
-    sigma = CS_AUTOIONIZATION_PEAK * np.exp(
-        -(((energy - CS_AUTOIONIZATION_PEAK_ENERGY) / CS_AUTOIONIZATION_WIDTH) ** 2)
-    )
-    sigma[energy < threshold] = 0.0
     return CrossSection.from_function(
         lambda e: np.where(
             e < threshold,
@@ -185,14 +181,13 @@ def caesium_ionization_cross_section(
     """
     max_energy = to_unit(max_energy, "eV", "max_energy")
     subshells = [LotzSubshell(CAESIUM_IONIZATION_ENERGY, 1)]
-    lotz = lotz_table(subshells, max_energy=max_energy, num=num)
     threshold = CS_AUTOIONIZATION_THRESHOLD
     energy = np.unique(
         np.concatenate(
             [
-                lotz.energy,
+                np.geomspace(CAESIUM_IONIZATION_ENERGY, max_energy, num),
                 np.linspace(CS_AUTOIONIZATION_THRESHOLD, 17.0, 101),
-                [CS_AUTOIONIZATION_PEAK_ENERGY],
+                [CAESIUM_IONIZATION_ENERGY, CS_AUTOIONIZATION_PEAK_ENERGY],
             ]
         )
     )
