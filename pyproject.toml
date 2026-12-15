@@ -48,8 +48,9 @@ optional-dependencies.docs = [
   "nbformat>=5.11.1",
   "plasma-plots[web]>=0.3.0",
 ]
-optional-dependencies.test = [ "astropy", "methodcard[symbolic]", "pytest", "pytest-cov" ]
+optional-dependencies.test = [ "astropy", "methodcard[symbolic]", "pytest", "pytest-cov", "xarray" ]
 optional-dependencies.units = [ "astropy" ]
+optional-dependencies.xarray = [ "xarray" ]
 urls."Source" = "https://github.com/max-models/plasmacoll"
 
 [project.entry-points."cunumpy.kernels"]
