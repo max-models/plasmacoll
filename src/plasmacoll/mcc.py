@@ -232,6 +232,8 @@ class MCCResult:
             (excited particles made). What an excited-state density gains.
         deexcited: The superelastic collisions, per upper state, as
             ``excited``: what the excited-state density loses.
+        recombined: The recombinations, per background (the ions), as
+            ``excited``: the ions a model removes to keep the pairs.
     """
 
     velocities: Array
@@ -242,6 +244,7 @@ class MCCResult:
     scores: ScoreEvents | None = None
     excited: dict[str, list[NewMarkers]] = field(default_factory=dict)
     deexcited: dict[str, list[NewMarkers]] = field(default_factory=dict)
+    recombined: dict[str, list[NewMarkers]] = field(default_factory=dict)
 
 
 def make_rng(seed: int | None = None, rank: int = 0) -> Any:
@@ -581,12 +584,19 @@ class MonteCarloCollisions:
         """The summed frequency of ``processes`` (1/s) at relative speeds ``g``.
 
         The frequencies the processes are drawn with: a boosted process counts
-        ``boost`` times, so the bound covers it.
+        ``boost`` times, so the bound covers it. A third body with a dynamic
+        profile counts at its reference density (scaled in `frequency_bound`),
+        another at its largest.
         """
         total = xp.zeros_like(xp.asarray(relative_speed, dtype=float))
         for process in processes:
+            third = process.third_body
             total = total + process.boost * self.process_frequency(
-                species, process, relative_speed, density_factor
+                species,
+                process,
+                relative_speed,
+                density_factor,
+                1.0 if third is not None and self._is_dynamic(third) else None,
             )
         return total
 
@@ -647,17 +657,18 @@ class MonteCarloCollisions:
         self._frequency_tables = {}
         self._kernel_plans: dict[str, _KernelPlan | None] = {}
         for species, processes in self._processes.items():
-            groups: dict[str, list[CollisionProcess]] = {}
+            groups: dict[tuple[str, str | None], list[CollisionProcess]] = {}
             for process in processes:
-                groups.setdefault(process.background, []).append(process)
+                key = (process.background, process.third_body)
+                groups.setdefault(key, []).append(process)
             self._frequency_tables[species] = {
-                name: (
+                key: (
                     group,
                     self._running_frequency_bound(
-                        species, group, 1.0 if self._is_dynamic(name) else None
+                        species, group, 1.0 if self._is_dynamic(key[0]) else None
                     ),
                 )
-                for name, group in groups.items()
+                for key, group in groups.items()
             }
 
     def __init__(
@@ -688,6 +699,7 @@ class MonteCarloCollisions:
         }
         self._excited: dict[str, list[NewMarkers]] = {}
         self._deexcited: dict[str, list[NewMarkers]] = {}
+        self._recombined: dict[str, list[NewMarkers]] = {}
         for name, mass in self._masses.items():
             if mass <= 0.0:
                 raise ValueError(f"Mass of species {name!r} must be > 0")
@@ -698,6 +710,14 @@ class MonteCarloCollisions:
             if len(set(names)) != len(names):
                 raise ValueError(f"Process names of {species!r} are not unique")
             for process in procs:
+                if (
+                    process.third_body is not None
+                    and process.third_body not in self._backgrounds
+                ):
+                    raise KeyError(
+                        f"Process {process.name!r} uses unknown third body "
+                        f"{process.third_body!r}"
+                    )
                 if process.background not in self._backgrounds:
                     raise KeyError(
                         f"Process {process.name!r} uses unknown background "
@@ -768,13 +788,16 @@ class MonteCarloCollisions:
         process: CollisionProcess,
         relative_speed: Array,
         density_factor: Array | float | None = None,
+        third_density_factor: Array | float | None = None,
     ) -> Array:
         """Return ``n sigma(E) g`` (1/s) for relative speeds ``g`` (m/s).
 
         ``density_factor`` scales the background's reference density, per
         marker or for all. Without it the largest density the background
         reaches is used, which is the upper bound the null-collision method
-        needs.
+        needs. A process with a ``third_body`` is multiplied by that
+        background's density, scaled by ``third_density_factor`` in the same
+        way.
         """
         energy = (
             0.5
@@ -786,6 +809,11 @@ class MonteCarloCollisions:
         if density_factor is None:
             density_factor = background.max_density_factor
         density = background.density * density_factor
+        if process.third_body is not None:
+            third = self._backgrounds[process.third_body]
+            if third_density_factor is None:
+                third_density_factor = third.max_density_factor
+            density = density * third.density * third_density_factor
         return density * process.cross_section(energy) * relative_speed
 
     def total_frequency(self, species: str, relative_speed: Array) -> Array:
@@ -831,7 +859,8 @@ class MonteCarloCollisions:
             return 0.0
         bound = 0.0
         # A sum of bounds bounds the sum.
-        for name, (processes, (speeds, running_max, frequencies)) in tables.items():
+        for key, (processes, (speeds, running_max, frequencies)) in tables.items():
+            name, third = key
             limit = float(
                 max_relative_speed[name]
                 if isinstance(max_relative_speed, Mapping)
@@ -839,6 +868,8 @@ class MonteCarloCollisions:
             )
             dynamic = self._is_dynamic(name)
             factor = self._backgrounds[name].max_density_factor if dynamic else 1.0
+            if third is not None and self._is_dynamic(third):
+                factor *= self._backgrounds[third].max_density_factor
             if factor <= 0.0:
                 continue
             index = int(np.searchsorted(speeds, limit, side="right")) - 1
@@ -957,6 +988,48 @@ class MonteCarloCollisions:
     # ------------------------------------------------------------------ #
     # Kinematics
     # ------------------------------------------------------------------ #
+    def _dissociate(
+        self,
+        species: str,
+        process: CollisionProcess,
+        num: int,
+        neutral_velocities: Array,
+        speed: Array,
+        add_optional: Any,
+    ) -> None:
+        """Make the fragments of a dissociative recombination, back to back.
+
+        The fragments share ``1/2 mu g^2 + energy_release`` in the frame of
+        the ion (the electron's momentum, O(sqrt(m_e/M)), is dropped). A
+        fragment without a species still takes its share of the momentum: its
+        mass is the ion's less the other fragment's.
+        """
+        ion_mass = self._backgrounds[process.background].mass
+        products = process.products
+        if "fragment" in products:
+            first = self._masses[products["fragment"]]
+            second = self._masses.get(products.get("partner_fragment", ""), 0.0)
+            second = second or ion_mass - first
+        elif "partner_fragment" in products:
+            second = self._masses[products["partner_fragment"]]
+            first = ion_mass - second
+        else:
+            return
+        if not (first > 0.0 and second > 0.0):
+            raise ValueError(
+                f"the fragments of {process.name!r} need positive masses that the "
+                "ion's mass leaves room for"
+            )
+        reduced = self._reduced_mass(species, process)
+        energy = 0.5 * reduced * speed**2 + process.energy_release * ELEMENTARY_CHARGE
+        relative = xp.sqrt(2.0 * energy * (first + second) / (first * second))
+        direction = _isotropic_directions(self._rng, num) * relative[:, None]
+        total = first + second
+        add_optional("fragment", neutral_velocities + (second / total) * direction)
+        add_optional(
+            "partner_fragment", neutral_velocities - (first / total) * direction
+        )
+
     def _collide_process(
         self,
         species: str,
@@ -997,7 +1070,9 @@ class MonteCarloCollisions:
                 )
             )
         transitions: tuple[str, dict[str, list[NewMarkers]]] | None = None
-        if process.upper_state is not None:
+        if process.is_recombination:
+            transitions = (process.background, self._recombined)
+        elif process.upper_state is not None:
             transitions = (process.upper_state, self._excited)
         elif process.kind == "superelastic":
             transitions = (process.background, self._deexcited)
@@ -1116,6 +1191,14 @@ class MonteCarloCollisions:
                     )
                 )
             add_optional("ion", neutral_velocities)
+        elif kind == "dissociative_recombination":
+            removed[marker_indices] = True
+            self._dissociate(
+                species, process, num, neutral_velocities, speed, add_optional
+            )
+        elif process.is_recombination:
+            removed[marker_indices] = True
+            add_optional("neutral", neutral_velocities)
         elif kind in ("attachment", "dissociative_attachment"):
             removed[marker_indices] = True
             add_product("negative_ion", xp.array(neutral_velocities, copy=True))
@@ -1280,6 +1363,10 @@ class MonteCarloCollisions:
 
         # the frequencies the processes are drawn with: a boosted process
         # counts ``boost`` times
+        third_factors = {
+            name: self._backgrounds[name].density_factor(candidate_positions)
+            for name in {p.third_body for p in processes if p.third_body is not None}
+        }
         frequencies = [
             process.boost
             * self.process_frequency(
@@ -1287,6 +1374,7 @@ class MonteCarloCollisions:
                 process,
                 speed_stack[index],
                 density_factors[process_background[index]],
+                third_factors.get(process.third_body, 1.0),
             )
             for index, process in enumerate(processes)
         ]
@@ -1690,7 +1778,7 @@ class MonteCarloCollisions:
         created: dict[str, list[NewMarkers]] = {}
         consumed: dict[str, list[NewMarkers]] = {}
         diagnostics = MCCDiagnostics()
-        self._excited, self._deexcited = {}, {}
+        self._excited, self._deexcited, self._recombined = {}, {}, {}
         processes = self._processes.get(species, ())
         if num_markers == 0 or dt <= 0.0 or not processes:
             return MCCResult(velocities, removed, created, diagnostics)
@@ -1795,6 +1883,7 @@ class MonteCarloCollisions:
             scores,
             excited=self._excited,
             deexcited=self._deexcited,
+            recombined=self._recombined,
         )
 
     def kernel_plan(self, species: str) -> _KernelPlan | None:
@@ -1824,6 +1913,7 @@ class MonteCarloCollisions:
         scores: ScoreRecord | None = None,
         excited: dict[str, list[NewMarkers]] | None = None,
         deexcited: dict[str, list[NewMarkers]] | None = None,
+        recombined: dict[str, list[NewMarkers]] | None = None,
     ) -> dict[str, MCCDiagnostics]:
         """Collide every species in ``species`` for one time step ``dt`` (s), in place.
 
@@ -1857,6 +1947,8 @@ class MonteCarloCollisions:
                 appended to it (see `MCCResult.excited`).
             deexcited: If given, the superelastic collisions of every upper
                 state are appended to it (see `MCCResult.deexcited`).
+            recombined: If given, the recombinations are appended to it per
+                background (see `MCCResult.recombined`).
 
         Returns:
             The collision counters of every species that collided.
@@ -1897,6 +1989,7 @@ class MonteCarloCollisions:
                 (consumed, result.consumed),
                 (excited, result.excited),
                 (deexcited, result.deexcited),
+                (recombined, result.recombined),
             ):
                 if into is not None:
                     for key, batches in events.items():
@@ -1989,7 +2082,7 @@ class MonteCarloCollisions:
         created: dict[str, list[NewMarkers]] = {}
         consumed: dict[str, list[NewMarkers]] = {}
         diagnostics = MCCDiagnostics()
-        self._excited, self._deexcited = {}, {}
+        self._excited, self._deexcited, self._recombined = {}, {}, {}
         candidates = (
             xp.arange(num_markers)
             if indices is None
@@ -2034,6 +2127,7 @@ class MonteCarloCollisions:
             consumed,
             excited=self._excited,
             deexcited=self._deexcited,
+            recombined=self._recombined,
         )
 
     @property

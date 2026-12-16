@@ -27,6 +27,9 @@ isotropically, or with the process's [scattering model](#scattering-models).
 | `stripping`                | $H^- + B \to H + B + e$      | incident moved to the `projectile` species at its own velocity; electrons at that velocity, ion at $\mathbf w$ | `projectile`, optional `electron`, `ion` |
 | `beam_ionization`          | $X + B \to X + B^+ + e$      | fast projectile keeps its velocity; ion at $\mathbf w$; electron isotropic about $\mathbf w$, energy of width `sharing_energy` up to $2 m_e g^2$ | `ion`, optional `electron` |
 | `superelastic`             | $e + B^* \to e + B$          | as excitation, with $\tfrac12\mu g^2$ raised by the energy gain `energy_loss`                              | none                                   |
+| `recombination`            | $e + B^+ \to B$              | electron removed; the neutral at $\mathbf w$                                                               | optional `neutral`                     |
+| `dissociative_recombination` | $e + AB^+ \to A + B$       | electron removed; fragments back to back about $\mathbf w$ with $\tfrac12\mu g^2$ + `energy_release`     | optional `fragment`, `partner_fragment` |
+| `three_body_recombination` | $e + e + B^+ \to e + B$      | as recombination, at $\nu = n_b n_3 \sigma g$ with the density of the `third_body` background            | optional `neutral`                     |
 
 `products` maps each role to a species name, for example
 `{"electron": "e", "ion": "Ar+"}`. Every species involved needs a mass in `species_masses`.
@@ -139,6 +142,37 @@ keep a Maxwellian (`test_superelastic.py`). The excitations and de-excitations o
 reported per event, for a code that tracks the excited density; species with such a process
 collide through the array operations, not the compiled kernel.
 
+## Recombination
+
+The ions are a background of the electrons, usually a tracked species as a `DynamicProfile`
+target (see the plasma-species targets of the particle-in-cell guide). The electron is removed;
+the ion side is the model's: `MCCResult.recombined[background]` holds every event (position,
+sampled ion velocity, weight), so a model can remove the ions event by event, or collide the ions
+with the electrons as a second process to keep the pairs on average. For pairs kept event by event
+between two marker species, see `plasmacoll.reactions`.
+
+- `recombination` (radiative or any two-body effective rate): the optional `neutral` takes the
+  ion's velocity; the energy released is radiated and not followed.
+- `dissociative_recombination`: the fragments share $\tfrac12\mu g^2$ plus `energy_release`
+  (the recombination energy less the dissociation energy) back to back in the ion's frame,
+  isotropically. A fragment without a species still takes its share of the momentum, with the
+  ion's mass less the other fragment's.
+- `three_body_recombination`: the frequency carries the density of a second background,
+  `third_body` (usually the electrons themselves): $\nu = n_b f_b\,n_3 f_3\,\sigma g$ with
+  $\sigma$ in m$^5$; a rate coefficient $K$ in m$^6$/s is
+  `CrossSection.maxwell_molecule(K, ...)`. The third body's energy gain is not followed.
+
+```python
+three_body = CollisionProcess(
+    "three_body_recombination",
+    "H+",
+    CrossSection.maxwell_molecule(k3, m_e),
+    third_body="e density",
+)
+```
+
+No recombination data is shipped yet.
+
 ## Marker weights
 
 Every ionization doubles a marker, and attachment and charge transfer remove them, so the number
@@ -240,5 +274,4 @@ The targets of the Monte Carlo collisions are always neutral gases. Binary Coulo
 collisions between charged species (electron–electron, electron–ion, ion–ion) are a
 separate operator, `plasmacoll.coulomb` (Takizuka–Abe pairing with Nanbu or Takizuka–Abe
 scattering; see the Coulomb collisions example), or `plasmacoll.landau`, a deterministic
-metriplectic Landau operator on the same markers (see the Landau collisions example). Recombination and mutual neutralization
-are not part of plasmacoll.
+metriplectic Landau operator on the same markers (see the Landau collisions example).
