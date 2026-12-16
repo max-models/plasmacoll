@@ -1374,7 +1374,7 @@ class MonteCarloCollisions:
                 process,
                 speed_stack[index],
                 density_factors[process_background[index]],
-                third_factors.get(process.third_body, 1.0),
+                third_factors.get(process.third_body or "", 1.0),
             )
             for index, process in enumerate(processes)
         ]
