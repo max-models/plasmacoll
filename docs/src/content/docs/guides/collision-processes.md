@@ -26,6 +26,7 @@ isotropically, or with the process's [scattering model](#scattering-models).
 | `charge_transfer`          | $A^+ + B \to A + B^+$        | incident removed; with an `ion` product, $B^+$ created at $\mathbf w$                                       | optional `ion`, `neutral`              |
 | `stripping`                | $H^- + B \to H + B + e$      | incident moved to the `projectile` species at its own velocity; electrons at that velocity, ion at $\mathbf w$ | `projectile`, optional `electron`, `ion` |
 | `beam_ionization`          | $X + B \to X + B^+ + e$      | fast projectile keeps its velocity; ion at $\mathbf w$; electron isotropic about $\mathbf w$, energy of width `sharing_energy` up to $2 m_e g^2$ | `ion`, optional `electron` |
+| `superelastic`             | $e + B^* \to e + B$          | as excitation, with $\tfrac12\mu g^2$ raised by the energy gain `energy_loss`                              | none                                   |
 
 `products` maps each role to a species name, for example
 `{"electron": "e", "ion": "Ar+"}`. Every species involved needs a mass in `species_masses`.
@@ -96,6 +97,47 @@ electrons are scattered with their own energies after the collision.
 
 For electrons the two agree to $O(m_e/M)$. For ions on a gas of similar mass they differ by a
 factor $(m+M)/M$, so pick the one the data was tabulated in.
+
+## Superelastic collisions
+
+An excitation with an `upper_state` names a background of the excited particles. The operator
+then adds the inverse process on that background, named `"<name> (superelastic)"`, with the
+cross section of detailed balance (Klein and Rosseland),
+
+$$
+\sigma_s(E) = \frac{g_l}{g_u}\,\frac{E + \Delta E}{E}\,\sigma_x(E + \Delta E),
+$$
+
+where `statistical_weight_ratio` is $g_u/g_l$ and $\Delta E$ the excitation's energy loss. The
+electron gains $\Delta E$ in the centre of mass. $\sigma_s g$ grows as $E^{-1/2}$ towards zero
+energy, which no null-collision bound covers, so the table starts at
+`superelastic_floor` $\Delta E$ ($10^{-3}\Delta E$ by default) and holds its first value below;
+for a Maxwellian of temperature $T$ that lowers the rate by about
+`superelastic_floor` $\Delta E / 2T$.
+
+```python
+from plasmacoll import CollisionProcess, MonteCarloCollisions, NeutralBackground
+
+excitation = CollisionProcess(
+    "excitation", "Ar", sigma_4s, upper_state="Ar*", statistical_weight_ratio=5.0
+)
+collisions = MonteCarloCollisions(
+    {"e": m_e},
+    [
+        NeutralBackground("Ar", 3e20, 0.026, m_ar),
+        NeutralBackground("Ar*", 1e17, 0.026, m_ar),
+    ],
+    {"e": [elastic, excitation, ionization]},
+)
+result = collisions.collide("e", positions, velocities, weights, dt)
+result.excited["Ar*"]  # where excited atoms were made: positions, velocities, weights
+result.deexcited["Ar*"]  # where the superelastic collisions took them back
+```
+
+With the upper density of a Boltzmann distribution at the electron temperature, the electrons
+keep a Maxwellian (`test_superelastic.py`). The excitations and de-excitations of a state are
+reported per event, for a code that tracks the excited density; species with such a process
+collide through the array operations, not the compiled kernel.
 
 ## Marker weights
 

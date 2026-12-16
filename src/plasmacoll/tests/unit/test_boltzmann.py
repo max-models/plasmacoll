@@ -469,8 +469,13 @@ def test_superelastic_processes_are_checked() -> None:
     )
     with pytest.raises(ValueError, match="no gas or state 'gas\\*'"):
         solve_eedf([*REID, reversible], [gas()], 10.0, 0.0)
-    with pytest.raises(ValueError, match="only in plasmacoll.boltzmann"):
+    with pytest.raises(ValueError, match="'gas\\*', which is not a background"):
         MonteCarloCollisions({"e": ELECTRON_MASS}, [gas()], {"e": [reversible]})
+    inverse = CollisionProcess(
+        "superelastic", "gas", CrossSection.constant(1e-20), energy_loss=1.0
+    )
+    with pytest.raises(ValueError, match="not 'superelastic'"):
+        solve_eedf([*REID, inverse], [gas()], 10.0, 0.0)
 
 
 # --- inputs and outputs --------------------------------------------------------------
