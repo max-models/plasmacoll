@@ -19,17 +19,21 @@ vib_h2    ``H+ + H2(v=0) -> H+ + H2(v>0)``  ``excitation``   lab
 sections of the model are tabulated; momentum transfer with atoms uses the
 centre-of-mass energy.
 
-This module supplies the process definitions, not the cross sections: the
-tables are inputs (the model's sources are Krstic and Schultz for H+ + H2 and
-Janev et al. for H+ + H; see also AMJUEL/HYDHEL), because numbers are not
-reproduced here that cannot be checked against their source. The charge
-exchange of protons with H2 depends strongly on the vibrational level of the
-molecule; the model uses a population-weighted mean for a vibrational
-temperature of 5000 K. Build it with::
+This module supplies the process definitions; the tables are inputs.
+`proton_hydrogen_cross_sections` gives four of them from shipped, sourced data:
 
-    levels = [CrossSection.from_table(f"cx_h2_v{v}.dat") for v in range(15)]
-    dist = VibrationalDistribution.h2_ground_state_from_kelvin(5000.0)
-    cx_h2 = CrossSection.vibrational_mixture(levels, dist.populations)
+- ``mt_h`` and ``mt_h2``: the momentum transfer of Krstić and Schultz (1998)
+  (`plasmacoll.krstic_schultz`), 0.1 to 100 eV in the centre of mass;
+- ``cx_h``: the H+ + H(1s) fit of Janev and Smith (1993)
+  (`plasmacoll.charge_exchange`);
+- ``cx_h2``: the H+ + H2(v) fits of Janev, Reiter and Samm (2003), eqs. (144)
+  to (147) (`plasmacoll.janev.proton_h2_charge_exchange_fit`), weighted with a
+  vibrational population (the model uses 5000 K).
+
+The rotational and vibrational excitation of H2 by protons (``rot_h2``,
+``vib_h2``) stay inputs. The H+ + H momentum transfer of Krstić and Schultz
+includes the resonant charge exchange (indistinguishable nuclei), which
+``cx_h`` counts again.
 """
 
 from __future__ import annotations
@@ -38,11 +42,13 @@ from collections.abc import Mapping
 
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.process import CollisionProcess
+from plasmacoll.vibrational import VibrationalDistribution
 
 __all__ = [
     "H2_ROTATIONAL_EXCITATION_EV",
     "H2_VIBRATIONAL_EXCITATION_EV",
     "PROTON_HYDROGEN_PROCESS_KEYS",
+    "proton_hydrogen_cross_sections",
     "proton_hydrogen_processes",
 ]
 
@@ -145,3 +151,51 @@ def proton_hydrogen_processes(
             energy_frame="lab",
         ),
     ]
+
+
+def proton_hydrogen_cross_sections(
+    distribution: VibrationalDistribution | None = None,
+) -> dict[str, CrossSection]:
+    """Return the shipped tables of ``mt_h``, ``mt_h2``, ``cx_h`` and ``cx_h2``.
+
+    In the energy frames of `proton_hydrogen_processes`; add ``rot_h2`` and
+    ``vib_h2`` to pass them on.
+
+    Args:
+        distribution: The vibrational population of H2 for ``cx_h2`` (15
+            levels); by default the 5000 K Boltzmann population of the model.
+
+    Raises:
+        ValueError: If the distribution does not have the 15 levels of H2(X).
+    """
+    from plasmacoll.charge_exchange import proton_hydrogen_charge_exchange_table
+    from plasmacoll.janev import (
+        PROTON_H2_CHARGE_EXCHANGE_MAX_LEVEL,
+        proton_h2_charge_exchange_fit,
+    )
+    from plasmacoll.krstic_schultz import krstic_schultz_cross_section
+
+    if distribution is None:
+        distribution = VibrationalDistribution.h2_ground_state_from_kelvin(5000.0)
+    levels = PROTON_H2_CHARGE_EXCHANGE_MAX_LEVEL + 1
+    if distribution.num_levels != levels:
+        raise ValueError(
+            f"the distribution has {distribution.num_levels} levels, the fits "
+            f"{levels} (v = 0..14)"
+        )
+    tables = [
+        proton_h2_charge_exchange_fit(v).cross_section(1.0e5) for v in range(levels)
+    ]
+    return {
+        "mt_h": krstic_schultz_cross_section("H", "momentum_transfer"),
+        "mt_h2": krstic_schultz_cross_section("H2", "momentum_transfer", "lab"),
+        "cx_h": proton_hydrogen_charge_exchange_table(),
+        "cx_h2": CrossSection.vibrational_mixture(
+            tables,
+            distribution.populations,
+            label=(
+                f"H+ + H2(v) -> H + H2+ at T_vib = {distribution.temperature_ev:.3g} eV: "
+                "Janev, Reiter and Samm (2003), eqs. (144) to (147)"
+            ),
+        ),
+    }

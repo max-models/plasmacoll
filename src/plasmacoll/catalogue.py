@@ -7,7 +7,8 @@ sources named in each entry, not evaluated data sets: use `plasmacoll.argon`,
 `plasmacoll.read_lxcat` and the other process sets for physical modelling. The
 entries of the hydrogen ions (H+ + H2 charge exchange, the dissociative
 recombination of H2+ and H3+) are the fits of `plasmacoll.janev` evaluated on
-their grids, with the equation in ``source``.
+their grids, with the equation in ``source``; the momentum transfer of H+ on H
+and H2 are the tables of `plasmacoll.krstic_schultz` (centre-of-mass energy).
 
 Example:
     >>> from plasmacoll.catalogue import get_collision_catalogue_entry
@@ -27,6 +28,12 @@ from plasmacoll.janev import (
     h2plus_dissociative_recombination_fit,
     h3plus_dissociative_recombination_fit,
     proton_h2_charge_exchange_fit,
+)
+from plasmacoll.krstic_schultz import (
+    BOHR_AREA,
+    KRSTIC_SCHULTZ_1998,
+    KRSTIC_SCHULTZ_ENERGIES,
+    KRSTIC_SCHULTZ_TABLES,
 )
 
 __all__ = [
@@ -142,6 +149,27 @@ _HYDROGEN_ION_ENTRIES = (
         "e-", "H3+", "electron-ion", "dissociative-recombination",
         "Dissociative recombination of H3+(v=0) into H2 + H or 3H.",
         (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0), 1.0,
+    ),
+    *(
+        CollisionCatalogueEntry(
+            key=f"Hp_{target}_momentum_transfer",
+            incident_species="H+",
+            background_species=target,
+            category="ion-neutral",
+            process="momentum-transfer",
+            description=f"Momentum transfer of H+ on {target} (centre-of-mass energy).",
+            reference_cross_section=BOHR_AREA
+            * KRSTIC_SCHULTZ_TABLES[(target, "momentum_transfer")][3],
+            reference_energy=KRSTIC_SCHULTZ_ENERGIES[3],
+            source=f"{KRSTIC_SCHULTZ_1998}, {page}",
+            notes="The quantal calculation as tabulated.",
+            energy_grid=KRSTIC_SCHULTZ_ENERGIES,
+            cross_section_curve=tuple(
+                BOHR_AREA * value
+                for value in KRSTIC_SCHULTZ_TABLES[(target, "momentum_transfer")]
+            ),
+        )
+        for target, page in (("H", "p. 78"), ("H2", "p. 162"))
     ),
 )  # fmt: skip
 

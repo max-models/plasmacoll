@@ -20,7 +20,13 @@ from plasmacoll.atomic_hydrogen import (
     vriens_smeets_ionization_rate,
 )
 from plasmacoll.catalogue import get_collision_catalogue_entry
+from plasmacoll.charge_exchange import proton_hydrogen_charge_exchange
 from plasmacoll.constants import ELECTRON_MASS
+from plasmacoll.cross_sections import CrossSection
+from plasmacoll.hydrogen import (
+    proton_hydrogen_cross_sections,
+    proton_hydrogen_processes,
+)
 from plasmacoll.janev import (
     H2PLUS_DISSOCIATIVE_RECOMBINATION_LEVELS,
     H2PLUS_ELECTRON_IMPACT_POPULATIONS,
@@ -32,6 +38,14 @@ from plasmacoll.janev import (
     hydrogen_atom_vibrational_excitation_fit,
     proton_h2_charge_exchange_fit,
 )
+from plasmacoll.krstic_schultz import (
+    BOHR_AREA,
+    KRSTIC_SCHULTZ_ENERGIES,
+    KRSTIC_SCHULTZ_TABLES,
+    krstic_schultz_cross_section,
+    krstic_schultz_fit,
+)
+from plasmacoll.vibrational import VibrationalDistribution
 
 #: 1 cm^2 and 1 cm^3 in m^2 and m^3.
 CM2 = 1.0e-4
@@ -241,3 +255,77 @@ def test_hydrogen_atom_vibrational_excitation_against_the_report() -> None:
     )
     with pytest.raises(ValueError, match="level"):
         hydrogen_atom_vibrational_excitation_fit(6)
+
+
+@pytest.mark.parametrize("key", sorted(KRSTIC_SCHULTZ_TABLES), ids=str)
+def test_krstic_schultz_tables_load_and_match_their_fits(key) -> None:
+    table = krstic_schultz_cross_section(*key)
+    assert "Krstić and Schultz (1998)" in table.label
+    energy = np.asarray(KRSTIC_SCHULTZ_ENERGIES)
+    values = BOHR_AREA * np.asarray(KRSTIC_SCHULTZ_TABLES[key])
+    # the table goes through the calculated points
+    assert np.allclose(table(energy), values, rtol=1e-9)
+    # the published fits follow the tables (pp. 78, 162): within 10 % from 0.5 to
+    # 50 eV, within 2.5 % for H+ + H momentum transfer and exchange from 0.5 to 50 eV
+    inner = (energy > 0.4) & (energy < 60.0)
+    deviation = np.abs(krstic_schultz_fit(*key, energy) / values - 1.0)[inner]
+    tolerance = (
+        0.025 if key in (("H", "momentum_transfer"), ("H", "charge_exchange")) else 0.12
+    )
+    assert deviation.max() < tolerance
+
+
+def test_krstic_schultz_against_janev_and_smith() -> None:
+    # the spin exchange of H+ + H against the independent Janev-Smith fit, E_lab = 2 E_cm:
+    # within 15 % from 5 to 100 eV (centre of mass)
+    for energy, value in zip(
+        KRSTIC_SCHULTZ_ENERGIES[5:],
+        KRSTIC_SCHULTZ_TABLES[("H", "charge_exchange")][5:],
+        strict=True,
+    ):
+        ratio = BOHR_AREA * value / float(proton_hydrogen_charge_exchange(2.0 * energy))
+        assert ratio == pytest.approx(1.0, abs=0.15)
+
+
+def test_krstic_schultz_frames_and_errors() -> None:
+    cm = krstic_schultz_cross_section("H2", "momentum_transfer")
+    lab = krstic_schultz_cross_section("H2", "momentum_transfer", "lab")
+    assert float(lab(15.0)) == pytest.approx(float(cm(10.0)))
+    with pytest.raises(ValueError, match="no data"):
+        krstic_schultz_cross_section("H2", "charge_exchange")
+    with pytest.raises(ValueError, match="energy_frame"):
+        krstic_schultz_cross_section("H", "elastic", "target")
+
+
+def test_shipped_proton_hydrogen_tables() -> None:
+    tables = proton_hydrogen_cross_sections()
+    assert set(tables) == {"mt_h", "mt_h2", "cx_h", "cx_h2"}
+    constant = CrossSection(energy=[0.1, 10.0], sigma=[1e-20, 1e-20])
+    processes = proton_hydrogen_processes(
+        {**tables, "rot_h2": constant, "vib_h2": constant}
+    )
+    assert [process.name for process in processes][:4] == [
+        "mt_h",
+        "mt_h2",
+        "cx_h",
+        "cx_h2",
+    ]
+    # cx_h2 is the population-weighted mean of the levels
+    cold = VibrationalDistribution.h2_ground_state_from_kelvin(300.0)
+    cx = proton_hydrogen_cross_sections(cold)["cx_h2"]
+    assert float(cx(100.0)) == pytest.approx(
+        float(proton_h2_charge_exchange_fit(0)(100.0)), rel=1e-3
+    )
+    with pytest.raises(ValueError, match="levels"):
+        proton_hydrogen_cross_sections(VibrationalDistribution((0.0, 0.5), 0.1))
+
+
+@pytest.mark.parametrize("target", ["H", "H2"])
+def test_momentum_transfer_catalogue_entries(target) -> None:
+    entry = get_collision_catalogue_entry(f"Hp_{target}_momentum_transfer")
+    assert "Krstić" in entry.source
+    energy, sigma = entry.curve_points()
+    assert np.allclose(
+        sigma,
+        krstic_schultz_cross_section(target, "momentum_transfer")(np.asarray(energy)),
+    )

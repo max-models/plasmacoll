@@ -6,6 +6,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `plasmacoll.krstic_schultz`: the quantal elastic and momentum-transfer cross sections of
+  H⁺ + H and H⁺ + H₂ and the H⁺ + H spin exchange of Krstić and Schultz, IAEA APID vol. 8
+  (1998), as tabulated (0.1–100 eV CM) and as fitted, with catalogue entries
+  `Hp_H_momentum_transfer` and `Hp_H2_momentum_transfer`.
+  `hydrogen.proton_hydrogen_cross_sections` returns the shipped `mt_h`, `mt_h2`, `cx_h` and
+  `cx_h2` tables of `proton_hydrogen_processes`.
 - Shipped hydrogen-ion data from Janev, Reiter and Samm, Jül-4105 (2003):
   `proton_h2_charge_exchange_fit(v)` (H⁺ + H₂(v), v = 0..14, eqs. (144)–(147), table 31),
   `h2plus_dissociative_recombination_fit` (total, eq. (185), and per level v = 0..18, eq.
