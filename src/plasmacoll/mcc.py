@@ -399,6 +399,86 @@ def _unit(vectors: Array, norms: Array) -> Array:
     return units
 
 
+def _scattered(rng: Any, model: str, energy_ev: Array, incident: Array) -> Array:
+    """Unit vectors at the angle of ``model`` about ``incident`` (isotropic for that model)."""
+    num = int(incident.shape[0])
+    if model == "isotropic":
+        return _isotropic_directions(rng, num)
+    cos_chi = scattering_cosine(model, energy_ev, rng.random(num))
+    phi = 2.0 * xp.pi * rng.random(num)
+    return _rotate(incident, cos_chi, phi)
+
+
+def _secondary_fraction(
+    rng: Any, energy_sharing: str, sharing_energy: float | None, residual: Array
+) -> Array:
+    """Return the fraction of the residual energy (J) the secondary electron gets."""
+    num = int(residual.shape[0])
+    if energy_sharing == "equal":
+        return xp.full(num, 0.5)
+    if energy_sharing == "uniform":
+        return rng.random(num)
+    # Opal-Peterson-Beaty: the secondary energy E_s in [0, residual / 2] has
+    # the density 1 / (1 + (E_s / w)^2), sampled by inverting its integral.
+    width = float(sharing_energy or 0.0) * ELEMENTARY_CHARGE
+    secondary = width * xp.tan(rng.random(num) * xp.arctan(residual / (2.0 * width)))
+    return xp.where(
+        residual > 0.0, secondary / xp.where(residual > 0.0, residual, 1.0), 0.0
+    )
+
+
+def _ionization_velocities(
+    rng: Any,
+    *,
+    electron_impact: bool,
+    mass: float,
+    neutral_mass: float,
+    electron_mass: float,
+    speed: Array,
+    loss: float,
+    center_of_mass: Array,
+    incident_direction: Array,
+    neutral_velocities: Array,
+    fraction: Any,
+    directions: Any,
+) -> tuple[Array, Array, Array]:
+    """The velocities ``(N, 3)`` of the incident, the ion and the electron after ionization.
+
+    Electron impact (``e + A -> 2e + A+``): the two electrons share ``E - E_iz``
+    (``fraction`` of it to the secondary) about the neutral's velocity, in the
+    ``directions`` of their energies (eV); the ion starts at the neutral's velocity.
+    Ion impact (``A+ + B -> A+ + B+ + e``): the electron takes its share of
+    ``E_cm - E_iz`` isotropically from the centre of mass; the incident and the
+    ion separate along the incident direction with the rest. ``loss`` is in J.
+    """
+    if electron_impact:
+        residual = xp.clip(0.5 * mass * speed**2 - loss, 0.0, None)
+        share = fraction(residual)
+        primary_energy = (1.0 - share) * residual
+        secondary_energy = share * residual
+        incident = neutral_velocities + xp.sqrt(2.0 * primary_energy / mass)[
+            :, None
+        ] * directions(primary_energy / ELEMENTARY_CHARGE)
+        electron = neutral_velocities + xp.sqrt(2.0 * secondary_energy / electron_mass)[
+            :, None
+        ] * directions(secondary_energy / ELEMENTARY_CHARGE)
+        return incident, xp.array(neutral_velocities, copy=True), electron
+    total_mass = mass + neutral_mass
+    reduced_mass = mass * neutral_mass / total_mass
+    residual = xp.clip(0.5 * reduced_mass * speed**2 - loss, 0.0, None)
+    secondary_energy = fraction(residual) * residual
+    new_relative = (
+        xp.sqrt(2.0 * (residual - secondary_energy) / reduced_mass)[:, None]
+        * incident_direction
+    )
+    incident = center_of_mass + (neutral_mass / total_mass) * new_relative
+    ion = center_of_mass - (mass / total_mass) * new_relative
+    electron = center_of_mass + xp.sqrt(2.0 * secondary_energy / electron_mass)[
+        :, None
+    ] * _isotropic_directions(rng, int(speed.shape[0]))
+    return incident, ion, electron
+
+
 def _geometric_candidates(
     rng: np.random.Generator, num: int, probability: float
 ) -> np.ndarray:
@@ -833,90 +913,8 @@ class MonteCarloCollisions:
 
     def _secondary_fraction(self, process: CollisionProcess, residual: Array) -> Array:
         """Return the fraction of the residual energy (J) the secondary electron gets."""
-        num = int(residual.shape[0])
-        if process.energy_sharing == "equal":
-            return xp.full(num, 0.5)
-        if process.energy_sharing == "uniform":
-            return self._rng.random(num)
-        # Opal-Peterson-Beaty: the secondary energy E_s in [0, residual / 2] has
-        # the density 1 / (1 + (E_s / w)^2), sampled by inverting its integral.
-        width = float(process.sharing_energy or 0.0) * ELEMENTARY_CHARGE
-        secondary = width * xp.tan(
-            self._rng.random(num) * xp.arctan(residual / (2.0 * width))
-        )
-        return xp.where(
-            residual > 0.0, secondary / xp.where(residual > 0.0, residual, 1.0), 0.0
-        )
-
-    def _electron_impact_ionization(
-        self,
-        process: CollisionProcess,
-        marker_indices: Array,
-        velocities: Array,
-        neutral_velocities: Array,
-        speed: Array,
-        directions: Any,
-        add_product: Any,
-    ) -> None:
-        """``e + A -> 2e + A+``: share ``E - E_iz`` between the two electrons."""
-        mass = self._masses[process.products["electron"]]
-        energy = 0.5 * mass * speed**2
-        residual = xp.clip(energy - process.loss * ELEMENTARY_CHARGE, 0.0, None)
-        fraction = self._secondary_fraction(process, residual)
-        primary_energy = (1.0 - fraction) * residual
-        secondary_energy = fraction * residual
-        primary_speed = xp.sqrt(2.0 * primary_energy / mass)
-        secondary_speed = xp.sqrt(2.0 * secondary_energy / mass)
-        velocities[marker_indices] = neutral_velocities + primary_speed[
-            :, None
-        ] * directions(primary_energy / ELEMENTARY_CHARGE)
-        add_product(
-            "electron",
-            neutral_velocities
-            + secondary_speed[:, None]
-            * directions(secondary_energy / ELEMENTARY_CHARGE),
-        )
-
-    def _ion_impact_ionization(
-        self,
-        process: CollisionProcess,
-        marker_indices: Array,
-        velocities: Array,
-        neutral_velocities: Array,
-        center_of_mass: Array,
-        incident_direction: Array,
-        speed: Array,
-        mass: float,
-        neutral_mass: float,
-        add_product: Any,
-    ) -> None:
-        """``A+ + B -> A+ + B+ + e``: the electron takes its share of ``E_cm - E_iz``.
-
-        The incident and the target ion separate along the incident direction
-        in the centre-of-mass frame with the remaining energy, and the electron
-        is emitted isotropically from the centre of mass. Energy and momentum
-        are conserved up to the electron's momentum, O(sqrt(m_e / M)).
-        """
-        num = int(marker_indices.shape[0])
-        electron_mass = self._masses[process.products["electron"]]
-        total_mass = mass + neutral_mass
-        reduced_mass = mass * neutral_mass / total_mass
-        energy = 0.5 * reduced_mass * speed**2
-        residual = xp.clip(energy - process.loss * ELEMENTARY_CHARGE, 0.0, None)
-        secondary_energy = self._secondary_fraction(process, residual) * residual
-        new_relative = (
-            xp.sqrt(2.0 * (residual - secondary_energy) / reduced_mass)[:, None]
-            * incident_direction
-        )
-        velocities[marker_indices] = (
-            center_of_mass + (neutral_mass / total_mass) * new_relative
-        )
-        add_product("ion", center_of_mass - (mass / total_mass) * new_relative)
-        secondary_speed = xp.sqrt(2.0 * secondary_energy / electron_mass)
-        add_product(
-            "electron",
-            center_of_mass
-            + secondary_speed[:, None] * _isotropic_directions(self._rng, num),
+        return _secondary_fraction(
+            self._rng, process.energy_sharing, process.sharing_energy, residual
         )
 
     # ------------------------------------------------------------------ #
@@ -989,13 +987,9 @@ class MonteCarloCollisions:
 
         def directions(energy_ev: Array) -> Array:
             """Scatter about the incident direction with the process's model."""
-            if process.scattering == "isotropic":
-                return _isotropic_directions(self._rng, num)
-            cos_chi = scattering_cosine(
-                process.scattering, energy_ev, self._rng.random(num)
+            return _scattered(
+                self._rng, process.scattering, energy_ev, incident_direction
             )
-            phi = 2.0 * xp.pi * self._rng.random(num)
-            return _rotate(incident_direction, cos_chi, phi)
 
         if kind in ("elastic", "excitation", "dissociation"):
             lookup_energy = (
@@ -1013,31 +1007,28 @@ class MonteCarloCollisions:
             )
             add_optional("neutral", velocity)
         elif process.is_ionization:
-            electron_species = process.products["electron"]
-            if electron_species == species:
-                self._electron_impact_ionization(
-                    process,
-                    marker_indices,
-                    velocities,
-                    neutral_velocities,
-                    speed,
-                    directions,
-                    add_product,
-                )
-                add_product("ion", xp.array(neutral_velocities, copy=True))
+            electron_impact = process.products["electron"] == species
+            incident, ion, electron = _ionization_velocities(
+                self._rng,
+                electron_impact=electron_impact,
+                mass=mass,
+                neutral_mass=neutral_mass,
+                electron_mass=self._masses[process.products["electron"]],
+                speed=speed,
+                loss=loss,
+                center_of_mass=center_of_mass,
+                incident_direction=incident_direction,
+                neutral_velocities=neutral_velocities,
+                fraction=lambda residual: self._secondary_fraction(process, residual),
+                directions=directions,
+            )
+            velocities[marker_indices] = incident
+            if electron_impact:
+                add_product("electron", electron)
+                add_product("ion", ion)
             else:
-                self._ion_impact_ionization(
-                    process,
-                    marker_indices,
-                    velocities,
-                    neutral_velocities,
-                    center_of_mass,
-                    incident_direction,
-                    speed,
-                    mass,
-                    neutral_mass,
-                    add_product,
-                )
+                add_product("ion", ion)
+                add_product("electron", electron)
             add_optional("fragment", neutral_velocities)
         elif kind == "charge_transfer":
             removed[marker_indices] = True

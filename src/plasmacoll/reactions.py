@@ -52,7 +52,14 @@ from plasmacoll._types import Array
 from plasmacoll.constants import ELEMENTARY_CHARGE
 from plasmacoll.coulomb import CellMarkers, _rank_scale, _rng
 from plasmacoll.cross_sections import CrossSection
-from plasmacoll.mcc import NewMarkers
+from plasmacoll.mcc import (
+    NewMarkers,
+    _ionization_velocities,
+    _scattered,
+    _secondary_fraction,
+    _unit,
+)
+from plasmacoll.process import ENERGY_SHARING, SCATTERING_MODELS
 from plasmacoll.units import convert_units, unit_field
 
 __all__ = [
@@ -89,8 +96,9 @@ class Reaction:
 
     Kinds and products (by role):
 
-    - ``elastic``: the relative velocity turns isotropically in the centre of mass.
-      ``a`` and ``b`` may be the same species.
+    - ``elastic``: the relative velocity turns in the centre of mass, isotropically
+      or at the angle of the ``scattering`` model about its direction. ``a`` and ``b``
+      may be the same species.
     - ``charge_transfer``: the relative velocity reverses without deflection; for
       equal masses (resonant: ``A+ + A -> A + A+``) the ion takes the neutral's
       velocity and the neutral the ion's. Species labels stay.
@@ -100,18 +108,24 @@ class Reaction:
       mass with ``1/2 mu g^2 + energy_release`` (their masses must sum to the
       reactants').
     - ``recombination`` (``e + A+ -> A``): both lose ``w``; an optional ``neutral``
-      at the centre-of-mass velocity.
+      at the ion's (``b``'s) velocity: the electron's momentum, O(m_e / M), is dropped.
     - ``detachment`` (``A- + B -> A + B + e``): ``a`` is the negative ion and loses
       ``w``; the ``electron`` leaves isotropically about the centre of mass with
       ``1/2 mu g^2 - energy_loss``; an optional ``neutral`` keeps ``a``'s velocity;
       the partner ``b`` is not changed.
     - ``ionization`` (``A + B -> A + B+ + e``): ``b`` is the neutral marker and loses
-      ``w``; the ``ion`` starts at its velocity. An electron ``a`` (lighter than
-      a hundredth of ``b``) and the ``electron`` product share
-      ``1/2 m_a g^2 - energy_loss`` equally, isotropically about the neutral's
-      velocity; a heavy ``a`` keeps its direction relative to the target with the
-      relative energy less ``energy_loss``, the ion recoils and the electron starts
-      at the centre-of-mass velocity.
+      ``w``, with the kinematics of the Monte Carlo collisions' ionization
+      (`plasmacoll.mcc`). Electron impact (the ``electron`` product is species
+      ``a``): the two electrons share ``1/2 m_a g^2 - energy_loss`` by
+      ``energy_sharing`` about the neutral's velocity, in the directions of
+      ``scattering``, and the ``ion`` starts at the neutral's velocity. Ion impact:
+      the electron takes its share of ``1/2 mu g^2 - energy_loss`` isotropically
+      from the centre of mass, and ``a`` and the ion separate along the incident
+      direction with the rest.
+
+    An event below the threshold of detachment or ionization (``1/2 mu g^2``, or
+    ``1/2 m_a g^2`` for electron impact, less than ``energy_loss``) does not happen,
+    whatever the cross section there; `react` counts it.
 
     Args:
         species: The names ``(a, b)`` of the two species.
@@ -126,10 +140,16 @@ class Reaction:
         energy_frame: ``"center_of_mass"`` looks the cross section up at
             ``1/2 mu g^2``, ``"lab"`` at ``1/2 m_a g^2`` (``a``'s energy in ``b``'s
             frame).
+        scattering: One of `plasmacoll.process.SCATTERING_MODELS`, for elastic
+            reactions and electron-impact ionization.
+        energy_sharing: One of `plasmacoll.process.ENERGY_SHARING`, for
+            ionization.
+        sharing_energy: The width in eV of the ``"opal"`` sharing.
 
     Raises:
         ValueError: For an unknown kind, frame or product role, a missing product,
-            a negative energy or a species with itself in another kind than elastic.
+            a negative energy, a species with itself in another kind than elastic,
+            or a scattering model or energy sharing the kind does not use.
     """
 
     species: tuple[str, str]
@@ -140,6 +160,9 @@ class Reaction:
     energy_loss: float | None = unit_field("eV", None)
     energy_release: float = unit_field("eV", 0.0)
     energy_frame: str = "center_of_mass"
+    scattering: str = "isotropic"
+    energy_sharing: str = "equal"
+    sharing_energy: float | None = unit_field("eV", None)
 
     def __post_init__(self) -> None:
         """Convert the energies and check the definition."""
@@ -172,10 +195,39 @@ class Reaction:
             raise ValueError("energy_release must be finite and >= 0")
         if self.energy_release and self.kind != "neutralization":
             raise ValueError("energy_release is only for neutralization")
+        if self.scattering not in SCATTERING_MODELS:
+            raise ValueError(f"scattering must be one of {SCATTERING_MODELS}")
+        if self.scattering != "isotropic" and not (
+            self.kind == "elastic" or self.electron_impact
+        ):
+            raise ValueError(
+                "scattering is only for elastic reactions and electron-impact ionization"
+            )
+        if self.energy_sharing not in ENERGY_SHARING:
+            raise ValueError(f"energy_sharing must be one of {ENERGY_SHARING}")
+        if self.kind != "ionization" and (
+            self.energy_sharing != "equal" or self.sharing_energy is not None
+        ):
+            raise ValueError(
+                "energy_sharing and sharing_energy are only for ionization"
+            )
+        if self.energy_sharing == "opal" and not (
+            self.sharing_energy is not None and 0.0 < self.sharing_energy < math.inf
+        ):
+            raise ValueError('energy_sharing="opal" needs sharing_energy > 0')
+        if self.sharing_energy is not None and self.energy_sharing != "opal":
+            raise ValueError('sharing_energy is only for energy_sharing="opal"')
         if not self.name:
             object.__setattr__(
                 self, "name", f"{self.kind}:{self.species[0]}+{self.species[1]}"
             )
+
+    @property
+    def electron_impact(self) -> bool:
+        """Return whether this is an ionization by an electron (the electron product is ``a``)."""
+        return (
+            self.kind == "ionization" and self.products["electron"] == self.species[0]
+        )
 
     @property
     def loss(self) -> float:
@@ -195,20 +247,26 @@ class ReactionResult:
         counts: Events per cell.
         created: New markers per species: the products, and the split-off parts of
             reactants heavier than the event weight (under their own species).
-        removed: Per reactant species, the markers left without weight, in cell
-            order (the caller removes them; their weight is zero).
+        removed: Per reactant species, the markers this call left without weight:
+            their rows in cell order (``parents``), positions, velocities and the
+            weights they had (the caller removes them; their weight is now zero).
+            Markers that had no weight before the call are not listed.
         energy_change: The kinetic energy (J) added: the changed and created
             markers less the weight taken from the reactants.
         bound_violations: Candidates whose ``sigma g`` exceeded the bound, plus
             the cells that would have drawn more candidates than they have pairs
             (capped at the pairs: the time step is too long for the densities).
+        below_threshold: Accepted candidates of detachment or ionization whose
+            energy is below ``energy_loss`` (a cross section non-zero below its
+            threshold): no event.
     """
 
     counts: Array
     created: dict[str, list[NewMarkers]] = field(default_factory=dict)
-    removed: dict[str, Array] = field(default_factory=dict)
+    removed: dict[str, NewMarkers] = field(default_factory=dict)
     energy_change: float = 0.0
     bound_violations: int = 0
+    below_threshold: int = 0
 
     @property
     def total(self) -> int:
@@ -298,6 +356,25 @@ def _isotropic(rng: Any, num: int) -> np.ndarray:
     phi = 2.0 * np.pi * np.asarray(xp.to_numpy(rng.random(num)))
     sin = np.sqrt(np.clip(1.0 - cos**2, 0.0, None))
     return np.stack([sin * np.cos(phi), sin * np.sin(phi), cos])
+
+
+def _directions(
+    reaction: Reaction, rng: Any, energy: np.ndarray, g: np.ndarray, speed: np.ndarray
+) -> np.ndarray:
+    """Unit vectors ``(3, N)`` of the ``scattering`` model about ``g`` at ``energy`` (J)."""
+    incident = _unit(xp.asarray(g.T), xp.asarray(speed))
+    scattered = _scattered(
+        rng, reaction.scattering, xp.asarray(energy / ELEMENTARY_CHARGE), incident
+    )
+    return np.asarray(xp.to_numpy(scattered), dtype=float).T
+
+
+def _available(
+    reaction: Reaction, speed: np.ndarray, mass_a: float, reduced: float
+) -> np.ndarray:
+    """The energy (J) a detachment or ionization can spend: the relative, or ``a``'s."""
+    mass = mass_a if reaction.electron_impact else reduced
+    return 0.5 * mass * speed**2
 
 
 def _uniform(rng: Any, num: int) -> np.ndarray:
@@ -425,7 +502,8 @@ def _apply(
     kind = reaction.kind
     if kind in ("elastic", "charge_transfer"):
         if kind == "elastic":
-            g_new = speed * _isotropic(rng, num)
+            energy = 0.5 * _energy_mass(reaction, mass_a, reduced) * speed**2
+            g_new = speed * _directions(reaction, rng, energy, g, speed)
         else:
             g_new = -g
         change(ha, i, name_a, pos_a, centre + (mass_b / total) * g_new)
@@ -452,7 +530,7 @@ def _apply(
                 add(products["b"], pos_b[j], centre - (m1 / (m1 + m2)) * direction)
     elif kind == "recombination":
         if "neutral" in products:
-            add(products["neutral"], pos_a[i], centre)
+            add(products["neutral"], pos_b[j], vb)
     elif kind == "detachment":
         residual = np.clip(
             0.5 * reduced * speed**2 - reaction.loss * ELEMENTARY_CHARGE, 0.0, None
@@ -467,32 +545,31 @@ def _apply(
         if "neutral" in products:
             add(products["neutral"], pos_a[i], va)
     else:  # ionization of the neutral marker b by a
-        electron_mass = masses[products["electron"]]
-        loss = reaction.loss * ELEMENTARY_CHARGE
-        if mass_a < 0.01 * mass_b:
-            # an electron: both electrons share the residual energy equally, about
-            # the neutral's velocity; the ion starts at it
-            residual = np.clip(0.5 * mass_a * speed**2 - loss, 0.0, None)
-            change(
-                ha,
-                i,
-                name_a,
-                pos_a,
-                vb + np.sqrt(residual / mass_a) * _isotropic(rng, num),
+        incident_direction = _unit(xp.asarray(g.T), xp.asarray(speed))
+        incident, ion, electron = (
+            np.asarray(xp.to_numpy(x), dtype=float).T
+            for x in _ionization_velocities(
+                rng,
+                electron_impact=reaction.electron_impact,
+                mass=mass_a,
+                neutral_mass=mass_b,
+                electron_mass=masses[products["electron"]],
+                speed=xp.asarray(speed),
+                loss=reaction.loss * ELEMENTARY_CHARGE,
+                center_of_mass=xp.asarray(centre.T),
+                incident_direction=incident_direction,
+                neutral_velocities=xp.asarray(vb.T),
+                fraction=lambda residual: _secondary_fraction(
+                    rng, reaction.energy_sharing, reaction.sharing_energy, residual
+                ),
+                directions=lambda energy_ev: _scattered(
+                    rng, reaction.scattering, energy_ev, incident_direction
+                ),
             )
-            add(products["ion"], pos_b[j], vb)
-            add(
-                products["electron"],
-                pos_b[j],
-                vb + np.sqrt(residual / electron_mass) * _isotropic(rng, num),
-            )
-        else:
-            residual = np.clip(0.5 * reduced * speed**2 - loss, 0.0, None)
-            safe = np.where(speed > 0.0, speed, 1.0)
-            g_new = np.sqrt(2.0 * residual / reduced) * g / safe
-            change(ha, i, name_a, pos_a, centre + (mass_b / total) * g_new)
-            add(products["ion"], pos_b[j], centre - (mass_a / total) * g_new)
-            add(products["electron"], pos_b[j], centre)
+        )
+        change(ha, i, name_a, pos_a, incident)
+        add(products["ion"], pos_b[j], ion)
+        add(products["electron"], pos_b[j], electron)
     if kind in _REMOVES_A:
         take(ha, i)
     if kind in _REMOVES_B:
@@ -529,8 +606,8 @@ def react(
     """React the markers of ``a`` with those of ``b`` in every cell, in place.
 
     Velocities and weights of ``a`` and ``b`` change in place (a removed marker keeps
-    zero weight and is listed in `ReactionResult.removed`); products and split-off
-    markers are returned.
+    zero weight and is listed in `ReactionResult.removed`, with its row, position,
+    velocity and former weight); products and split-off markers are returned.
 
     Args:
         reaction: The reaction.
@@ -550,7 +627,8 @@ def react(
 
     Raises:
         ValueError: If the velocities do not have three components, the species are
-            sorted into different cells, or a product has no mass.
+            sorted into different cells, a product has no mass, ``dt`` is not finite
+            and positive, or a velocity or weight is not finite (or a weight negative).
     """
     same = a is b
     for cells in (a, b):
@@ -562,6 +640,8 @@ def react(
         raise ValueError(
             "the same markers for a and b need a reaction of a species with itself"
         )
+    if not 0.0 < float(dt) < math.inf:
+        raise ValueError(f"dt must be finite and > 0, got {dt}")
     masses = dict(masses or {})
     for product in reaction.products.values():
         if product not in masses:
@@ -571,6 +651,11 @@ def react(
     name_a, name_b = reaction.species
     ha = _Side.of(a)
     hb = ha if same else _Side.of(b)
+    for side in (ha, hb):
+        if not (np.all(np.isfinite(side.v)) and np.all(np.isfinite(side.w))):
+            raise ValueError("velocities and weights must be finite")
+        if np.any(side.w < 0.0):
+            raise ValueError("weights must be >= 0")
     if positions is None:
         pos_a, pos_b = np.zeros((ha.w.size, 1)), np.zeros((hb.w.size, 1))
     else:
@@ -617,6 +702,7 @@ def react(
         return result
 
     uniforms = _uniform(rng, first.size)
+    weights_before = (ha.w.copy(), hb.w.copy())
     before = _kinetic(mass_a, ha.w, ha.v) + (
         0.0 if same else _kinetic(mass_b, hb.w, hb.v)
     )
@@ -637,6 +723,14 @@ def react(
         accept = (uniforms[candidates] * weight_max[cell] < ratio * heavier) & (
             weight > 0.0
         )
+        if reaction.loss > 0.0:
+            # a cross section non-zero below its threshold: no event, counted
+            forbidden = (
+                _available(reaction, speed, mass_a, reduced)
+                < reaction.loss * ELEMENTARY_CHARGE
+            )
+            result.below_threshold += int(np.count_nonzero(accept & forbidden))
+            accept &= ~forbidden
         i, j, weight = i[accept], j[accept], weight[accept]
         if i.size == 0:
             continue
@@ -650,10 +744,20 @@ def react(
         mass = masses.get(species) or (mass_a if species == name_a else mass_b)
         after += sum(_kinetic(mass, x.weights, x.velocities.T) for x in batches)
     result.energy_change = after - before
-    for data, cells, name in ((ha, a, name_a), (hb, b, name_b)):
+    for data, cells, name, pos, start in (
+        (ha, a, name_a, pos_a, weights_before[0]),
+        (hb, b, name_b, pos_b, weights_before[1]),
+    ):
         cells.velocities[...] = xp.asarray(data.v)
         cells.weights[...] = xp.asarray(data.w)
-        result.removed[name] = xp.asarray(data.w <= 0.0)
+        rows = np.flatnonzero((start > 0.0) & (data.w <= 0.0))
+        if rows.size:
+            result.removed[name] = NewMarkers(
+                xp.asarray(pos[rows]),
+                xp.asarray(data.v[:, rows].T),
+                xp.asarray(start[rows]),
+                xp.asarray(rows),
+            )
         if same:
             break
     result.counts = xp.asarray(counts)

@@ -117,8 +117,18 @@ def test_neutralization_removes_the_same_weight_from_both(unequal: bool) -> None
     assert result.total > 100
     assert lost_a == pytest.approx(lost_b, rel=1e-12)
     assert made == pytest.approx(lost_a + lost_b, rel=1e-12)
-    removed = xp.to_numpy(result.removed["H+"])
-    assert np.all(xp.to_numpy(a.weights)[removed] == 0.0)
+    removed = result.removed["H+"]
+    rows = xp.to_numpy(removed.parents)
+    assert rows.size > 50
+    assert np.all(xp.to_numpy(a.weights)[rows] == 0.0)
+    # the former weights of the removed markers are their full weights
+    assert np.array_equal(xp.to_numpy(removed.weights), (wa * 1e6)[rows])
+    assert np.array_equal(
+        xp.to_numpy(removed.velocities), xp.to_numpy(a.velocities)[:, rows].T
+    )
+    # every other marker kept some weight
+    kept = np.setdiff1d(np.arange(n), rows)
+    assert np.all(xp.to_numpy(a.weights)[kept] > 0.0)
     assert result.bound_violations == 0
 
 
@@ -153,7 +163,7 @@ def test_elastic_and_charge_transfer_conserve(kind: str, unequal: bool) -> None:
     p1, e1 = _momentum_energy([a, b], result.created, masses)
     assert result.total > 100
     scale = np.linalg.norm(p0) + M_H * 1e4 * n * 1e6
-    assert np.allclose(p1, p0, atol=1e-12 * scale)
+    assert np.max(np.abs(p1 - p0)) <= 1e-12 * scale
     assert e1 == pytest.approx(e0, rel=1e-12)
     assert result.energy_change == pytest.approx(0.0, abs=1e-11 * e0)
     assert ("H+" in result.created) == unequal
@@ -204,9 +214,9 @@ def test_detachment_electron_energy_is_relative_less_threshold() -> None:
     v = electron_velocities - centre
     energy = 0.5 * ELECTRON_MASS * np.sum(v**2, axis=1) / ELEMENTARY_CHARGE
     assert result.total > 20
-    assert np.allclose(energy, relative - 0.754, rtol=1e-9)
+    assert np.allclose(energy, relative - 0.754, rtol=1e-9, atol=0.0)
     assert np.all(xp.to_numpy(b.weights) == 1e6)  # the partner is not changed
-    assert np.allclose(_joined(result.created["H"])[0][:, 0], 2.0e4)
+    assert np.all(_joined(result.created["H"])[0][:, 0] == 2.0e4)
 
 
 def test_electron_impact_ionization_of_neutral_markers() -> None:
@@ -248,9 +258,10 @@ def test_electron_impact_ionization_of_neutral_markers() -> None:
     assert np.allclose(
         (e_after + e_secondary) / ELEMENTARY_CHARGE,
         e_before / ELEMENTARY_CHARGE - 15.76,
-        rtol=1e-9,
+        rtol=1e-12,
+        atol=0.0,
     )
-    assert np.allclose(e_after, e_secondary, rtol=1e-9)
+    assert np.allclose(e_after, e_secondary, rtol=1e-12, atol=0.0)
     lost = 2000 * 1e6 - float(np.sum(xp.to_numpy(b.weights)))
     assert lost == pytest.approx(result.total * 1e6)
     assert len(_joined(result.created["Ar+"])[1]) == result.total
@@ -280,13 +291,28 @@ def test_ion_impact_ionization_keeps_momentum() -> None:
     )
     va = xp.to_numpy(a.velocities)
     ion_velocities, _ = _joined(result.created["Ar+"])
+    electron_velocities, _ = _joined(result.created["e"])
     changed = np.flatnonzero(va[0] != 2.0e5)
-    momentum = M_H * va[:, changed] + 40 * ATOMIC_MASS * ion_velocities.T
+    m_ar = 40 * ATOMIC_MASS
+    momentum = M_H * va[:, changed] + m_ar * ion_velocities.T
     assert result.total == len(changed) > 10
-    assert np.allclose(momentum[0], M_H * 2.0e5, rtol=1e-9)
+    # the two heavy particles keep the incident momentum, event by event
+    incident = np.array([[M_H * 2.0e5], [0.0], [0.0]])
+    assert np.max(np.abs(momentum - incident)) <= 1e-12 * M_H * 2.0e5
+    # in the centre of mass: the heavy pair and the electron share E_cm - E_iz, the
+    # electron half of it (equal sharing, as the Monte Carlo collisions)
+    reduced = M_H * m_ar / (M_H + m_ar)
+    centre = 2.0e5 * M_H / (M_H + m_ar)
+    relative = va[:, changed] - ion_velocities.T
+    heavy = 0.5 * reduced * np.sum(relative**2, axis=0) / ELEMENTARY_CHARGE
+    u = electron_velocities.T - np.array([[centre], [0.0], [0.0]])
+    electron = 0.5 * ELECTRON_MASS * np.sum(u**2, axis=0) / ELEMENTARY_CHARGE
+    residual = 0.5 * reduced * 2.0e5**2 / ELEMENTARY_CHARGE - 15.76
+    assert np.allclose(heavy, 0.5 * residual, rtol=1e-12, atol=0.0)
+    assert np.allclose(electron, 0.5 * residual, rtol=1e-9, atol=0.0)
 
 
-def test_recombination_makes_the_neutral_at_the_centre_of_mass() -> None:
+def test_recombination_makes_the_neutral_at_the_ion_velocity() -> None:
     n = 400
     rng = np.random.default_rng(11)
     a = _cells(
@@ -303,9 +329,10 @@ def test_recombination_makes_the_neutral_at_the_centre_of_mass() -> None:
     )
     result = react(reaction, a, b, 5.0e-12, VOLUME, masses={"H": M_H}, rng=make_rng(12))
     assert result.total > 10
-    assert np.allclose(_joined(result.created["H"])[0][:, 1], 1.0e3, atol=500.0)
-    assert np.count_nonzero(xp.to_numpy(result.removed["e"])) == result.total
-    assert np.count_nonzero(xp.to_numpy(result.removed["H+"])) == result.total
+    neutrals = _joined(result.created["H"])[0]
+    assert np.all(neutrals == np.array([0.0, 1.0e3, 0.0]))
+    assert len(xp.to_numpy(result.removed["e"].parents)) == result.total
+    assert len(xp.to_numpy(result.removed["H+"].parents)) == result.total
 
 
 def test_neutralization_with_released_energy_conserves_momentum() -> None:
@@ -324,12 +351,12 @@ def test_neutralization_with_released_energy_conserves_momentum() -> None:
         rng=make_rng(14),
     )
     products, _ = _joined(result.created["H"])
-    removed = xp.to_numpy(result.removed["H+"])
-    rows_b = np.flatnonzero(xp.to_numpy(result.removed["H-"]))
+    removed = xp.to_numpy(result.removed["H+"].parents)
+    rows_b = xp.to_numpy(result.removed["H-"].parents)
     p_in = M_H * (np.sum(va[:, removed], axis=1) + np.sum(vb[:, rows_b], axis=1))
     p_out = M_H * np.sum(products, axis=0)
     assert result.total > 50
-    assert np.allclose(p_out, p_in, rtol=1e-9, atol=1e-30)
+    assert np.max(np.abs(p_out - p_in)) <= 1e-12 * M_H * np.sum(np.abs(va))
     gain = 0.5 * M_H * np.sum(products**2) - 0.5 * M_H * (
         np.sum(va[:, removed] ** 2) + np.sum(vb[:, rows_b] ** 2)
     )
@@ -345,7 +372,7 @@ def test_elastic_of_a_species_with_itself_conserves() -> None:
     result = react(reaction, gas, gas, 2.0e-9, VOLUME, rng=make_rng(16))
     p1, e1 = _momentum_energy([gas], {}, {})
     assert result.total > 50
-    assert np.allclose(p1, p0, rtol=1e-12)
+    assert np.max(np.abs(p1 - p0)) <= 1e-12 * M_H * 2e3 * n * 1e6
     assert e1 == pytest.approx(e0, rel=1e-12)
 
 
@@ -371,6 +398,8 @@ def test_zero_weight_markers_never_react() -> None:
     result = react(_neutralization(), a, b, 1.0, VOLUME, masses={"H": M_H})
     assert result.total == 0
     assert np.all(xp.to_numpy(b.weights) == 1.0)
+    # markers that had no weight before are not listed as removed
+    assert result.removed == {}
 
 
 def test_below_threshold_nothing_reacts() -> None:
@@ -457,3 +486,244 @@ def test_calls_are_checked() -> None:
         react(_neutralization(), flat, a, 1.0, VOLUME, masses={"H": M_H})
     with pytest.raises(ValueError, match="itself"):
         react(_neutralization(), a, a, 1.0, VOLUME, masses={"H": M_H})
+    same = _cells(_maxwellian(rng, 10, M_H, 1.0), np.ones(10), 1, M_H)
+    for dt in (0.0, -1.0, math.nan, math.inf):
+        with pytest.raises(ValueError, match="dt must be"):
+            react(_neutralization(), a, same, dt, VOLUME, masses={"H": M_H})
+    bad = _maxwellian(rng, 10, M_H, 1.0)
+    bad[0, 3] = math.nan
+    with pytest.raises(ValueError, match="finite"):
+        react(
+            _neutralization(),
+            _cells(bad, np.ones(10), 1, M_H),
+            same,
+            1.0,
+            VOLUME,
+            masses={"H": M_H},
+        )
+    with pytest.raises(ValueError, match=">= 0"):
+        react(
+            _neutralization(),
+            _cells(_maxwellian(rng, 10, M_H, 1.0), -np.ones(10), 1, M_H),
+            same,
+            1.0,
+            VOLUME,
+            masses={"H": M_H},
+        )
+
+
+def test_a_species_with_itself_reacts_at_half_the_pair_rate() -> None:
+    """Events per step of (a, a): dt / V sum_{i<j} w sigma g, within 3 sigma."""
+    rng = np.random.default_rng(21)
+    num_cells, n = 10, 2000
+    events, expected = 0, 0.0
+    for trial in range(40):
+        gas = _cells(_maxwellian(rng, n, M_H, 1.0), np.full(n, 1e6), num_cells, M_H)
+        v, keys = xp.to_numpy(gas.velocities), xp.to_numpy(gas.keys)
+        for cell in range(num_cells):
+            rows = keys == cell
+            g = np.linalg.norm(v[:, rows, None] - v[:, None, rows], axis=0)
+            expected += 0.5 * float(np.sum(g)) * SIGMA * 1e6 * 1.0e-9 / VOLUME
+        reaction = Reaction(("H", "H"), "elastic", CrossSection.constant(SIGMA))
+        events += react(reaction, gas, gas, 1.0e-9, VOLUME, rng=make_rng(trial)).total
+    assert expected > 1000
+    assert abs(events - expected) < 3.0 * math.sqrt(expected)
+
+
+def test_sparse_cells_round_the_candidates_up_at_random() -> None:
+    """Under one candidate per cell: the rate still holds (rounded up at random)."""
+    rng = np.random.default_rng(22)
+    num_cells = 4000
+    a = _cells(
+        _maxwellian(rng, num_cells, M_H, 1.0), np.full(num_cells, 1e6), num_cells, M_H
+    )
+    b = _cells(
+        _maxwellian(rng, num_cells, M_H, 1.0), np.full(num_cells, 1e6), num_cells, M_H
+    )
+    expected = _expected_weight(a, b, SIGMA, 1.0e-6, num_cells) / 1e6
+    result = react(
+        _neutralization(), a, b, 1.0e-6, VOLUME, masses={"H": M_H}, rng=make_rng(23)
+    )
+    assert expected > 200
+    assert abs(result.total - expected) < 3.0 * math.sqrt(expected)
+
+
+@pytest.mark.parametrize("incident", ["H-", "e", "H+"])
+def test_no_event_below_the_threshold_whatever_the_cross_section(incident: str) -> None:
+    """A cross section non-zero below energy_loss: no event, and the candidates counted."""
+    n = 300
+    rng = np.random.default_rng(24)
+    if incident == "H-":
+        mass, kind = M_H, "detachment"
+        products = {"electron": "e"}
+    elif incident == "e":
+        mass, kind = ELECTRON_MASS, "ionization"
+        products = {"electron": "e", "ion": "H+"}
+    else:
+        mass, kind = M_H, "ionization"
+        products = {"electron": "e", "ion": "H+"}
+    # 0.5 eV in the frame of the targets: below the 13.6 eV threshold
+    velocities = _maxwellian(rng, n, mass, 1.0)
+    velocities *= np.sqrt(2 * 0.5 * ELEMENTARY_CHARGE / mass) / np.linalg.norm(
+        velocities, axis=0
+    )
+    a = _cells(velocities, np.full(n, 1e6), 1, mass)
+    b = _cells(np.zeros((3, n)), np.full(n, 1e6), 1, M_H)
+    reaction = Reaction(
+        (incident, "H"),
+        kind,
+        CrossSection.constant(1e-16),
+        products=products,
+        energy_loss=13.6,
+    )
+    result = react(
+        reaction,
+        a,
+        b,
+        1.0e-9,
+        VOLUME,
+        masses={"e": ELECTRON_MASS, "H+": M_H},
+        rng=make_rng(25),
+    )
+    assert result.total == 0
+    assert result.below_threshold > 10
+    assert result.created == {}
+    assert np.all(xp.to_numpy(a.weights) == 1e6)
+    assert np.all(xp.to_numpy(b.weights) == 1e6)
+
+
+@pytest.mark.parametrize("sharing", ["uniform", "opal"])
+def test_ionization_shares_the_energy_as_the_monte_carlo_collisions(
+    sharing: str,
+) -> None:
+    """The secondary takes the fraction of the energy sharing: uniform or Opal."""
+    n = 3000
+    rng = np.random.default_rng(26)
+    electrons = _maxwellian(rng, n, ELECTRON_MASS, 1.0)
+    electrons *= np.sqrt(2 * 30.0 * ELEMENTARY_CHARGE / ELECTRON_MASS) / np.linalg.norm(
+        electrons, axis=0
+    )
+    a = _cells(electrons, np.full(n, 1e6), 1, ELECTRON_MASS)
+    b = _cells(np.zeros((3, n)), np.full(n, 1e6), 1, 40 * ATOMIC_MASS)
+    reaction = Reaction(
+        ("e", "Ar"),
+        "ionization",
+        CrossSection.constant(3e-20),
+        products={"electron": "e", "ion": "Ar+"},
+        energy_loss=15.76,
+        energy_frame="lab",
+        energy_sharing=sharing,
+        sharing_energy=10.0 if sharing == "opal" else None,
+    )
+    result = react(
+        reaction,
+        a,
+        b,
+        2.0e-10,
+        VOLUME,
+        masses={"e": ELECTRON_MASS, "Ar+": 40 * ATOMIC_MASS},
+        rng=make_rng(27),
+    )
+    secondary = (
+        0.5
+        * ELECTRON_MASS
+        * np.sum(_joined(result.created["e"])[0] ** 2, axis=1)
+        / ELEMENTARY_CHARGE
+    )
+    # 30 eV: no electron can ionize twice in a step
+    fraction = secondary / (30.0 - 15.76)
+    assert result.total > 200
+    if sharing == "uniform":
+        # uniform in [0, 1): mean 1/2, variance 1/12
+        assert abs(np.mean(fraction) - 0.5) < 3.0 * math.sqrt(1 / 12 / fraction.size)
+        assert np.max(fraction) > 0.9
+    else:
+        # Opal: at most half, with the median at w tan(arctan(E_r / 2w) / 2)
+        assert np.max(fraction) <= 0.5 + 1e-12
+        median = 10.0 * math.tan(0.5 * math.atan((30.0 - 15.76) / 20.0))
+        assert np.median(secondary) == pytest.approx(median, rel=0.1)
+
+
+def test_elastic_scattering_follows_the_model() -> None:
+    """Vahedi-Surendra at 100 eV is forward-peaked; momentum and energy still kept."""
+    n = 2000
+    electrons = np.zeros((3, n))
+    electrons[0] = math.sqrt(2 * 100.0 * ELEMENTARY_CHARGE / ELECTRON_MASS)
+    a = _cells(electrons, np.full(n, 1e6), 1, ELECTRON_MASS)
+    b = _cells(np.zeros((3, n)), np.full(n, 1e6), 1, 40 * ATOMIC_MASS)
+    masses = {"e": ELECTRON_MASS, "Ar": 40 * ATOMIC_MASS}
+    p0, e0 = _momentum_energy([a, b], {}, masses)
+    cosines = {}
+    for model in ("isotropic", "vahedi_surendra"):
+        a = _cells(electrons, np.full(n, 1e6), 1, ELECTRON_MASS)
+        b = _cells(np.zeros((3, n)), np.full(n, 1e6), 1, 40 * ATOMIC_MASS)
+        reaction = Reaction(
+            ("e", "Ar"),
+            "elastic",
+            CrossSection.constant(1e-19),
+            energy_frame="lab",
+            scattering=model,
+        )
+        result = react(reaction, a, b, 1.0e-11, VOLUME, rng=make_rng(28))
+        p1, e1 = _momentum_energy([a, b], result.created, masses)
+        assert np.max(np.abs(p1 - p0)) <= 1e-12 * np.linalg.norm(p0)
+        assert e1 == pytest.approx(e0, rel=1e-12)
+        v = xp.to_numpy(a.velocities)
+        moved = v[0] != electrons[0]
+        assert np.count_nonzero(moved) > 100
+        cosines[model] = float(
+            np.mean(v[0, moved] / np.linalg.norm(v[:, moved], axis=0))
+        )
+    assert abs(cosines["isotropic"]) < 0.1
+    assert cosines["vahedi_surendra"] > 0.5
+
+
+def test_scattering_and_sharing_are_checked() -> None:
+    sigma = CrossSection.constant(SIGMA)
+    with pytest.raises(ValueError, match="scattering must be one of"):
+        Reaction(("a", "b"), "elastic", sigma, scattering="forward")
+    with pytest.raises(ValueError, match="scattering is only for"):
+        Reaction(("a", "b"), "charge_transfer", sigma, scattering="okhrimovskyy")
+    with pytest.raises(ValueError, match="scattering is only for"):
+        # ion impact: the products leave along the incident direction
+        Reaction(
+            ("H+", "Ar"),
+            "ionization",
+            sigma,
+            products={"electron": "e", "ion": "Ar+"},
+            scattering="okhrimovskyy",
+        )
+    with pytest.raises(ValueError, match="energy_sharing must be one of"):
+        Reaction(
+            ("e", "Ar"),
+            "ionization",
+            sigma,
+            products={"electron": "e", "ion": "Ar+"},
+            energy_sharing="half",
+        )
+    with pytest.raises(ValueError, match="only for ionization"):
+        Reaction(("a", "b"), "elastic", sigma, energy_sharing="uniform")
+    with pytest.raises(ValueError, match="needs sharing_energy"):
+        Reaction(
+            ("e", "Ar"),
+            "ionization",
+            sigma,
+            products={"electron": "e", "ion": "Ar+"},
+            energy_sharing="opal",
+        )
+    with pytest.raises(ValueError, match='only for energy_sharing="opal"'):
+        Reaction(
+            ("e", "Ar"),
+            "ionization",
+            sigma,
+            products={"electron": "e", "ion": "Ar+"},
+            sharing_energy=5.0,
+        )
+    electron_impact = Reaction(
+        ("e", "Ar"),
+        "ionization",
+        sigma,
+        products={"electron": "e", "ion": "Ar+"},
+        scattering="okhrimovskyy",
+    )
+    assert electron_impact.electron_impact
