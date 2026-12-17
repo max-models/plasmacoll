@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 
+import cunumpy as xp
 import numpy as np
 import pytest
 
@@ -51,6 +52,12 @@ from plasmacoll.vibrational import VibrationalDistribution
 CM2 = 1.0e-4
 CM3 = 1.0e-6
 
+
+def host(array) -> np.ndarray:
+    """A table's array on the host (the tables follow the cunumpy backend)."""
+    return np.asarray(xp.to_numpy(xp.asarray(array)), dtype=float)
+
+
 FITS = (
     [proton_h2_charge_exchange_fit(v) for v in range(15)]
     + [h2plus_dissociative_recombination_fit()]
@@ -63,7 +70,7 @@ FITS = (
 @pytest.mark.parametrize("fit", FITS, ids=lambda fit: fit.key)
 def test_every_table_loads_and_names_its_source(fit) -> None:
     table = fit.cross_section(max_energy=1.0e3)
-    sigma = np.asarray(table.sigma, dtype=float)
+    sigma = host(table.sigma)
     assert np.all(np.isfinite(sigma)) and np.all(sigma >= 0.0) and sigma.max() > 0.0
     assert "Janev, Reiter and Samm (2003)" in table.label
     assert "eq" in fit.source
