@@ -82,6 +82,32 @@ A background is fixed during a step. To follow gas heating or depletion, build t
 background between steps and pass it to `MonteCarloCollisions.set_background`, which
 retabulates the bound.
 
+A cross section can change between steps in the same way, for instance as the population of a
+vibrational level that it belongs to evolves. `MonteCarloCollisions.set_cross_section(name,
+cross_section)` replaces the cross section of the process `name`, rebuilds its superelastic
+inverse if it has one, and retabulates the bound:
+
+```python
+mcc.set_cross_section(
+    "e + H2(v=1) excitation", CrossSection(energy, 2.0 * sigma, threshold)
+)
+```
+
+## Counting events
+
+`MCCDiagnostics.counts` holds the real collisions per process, counted in markers.
+`MCCDiagnostics.weights` holds the same events in physical particles: the summed weights of the
+markers that collided. With markers of unequal weight (after splitting and merging, or for
+products of a boosted process) only the latter gives a rate:
+
+```python
+diagnostics = mcc.collide("e", positions, velocities, weights, dt).diagnostics
+rate = diagnostics.weights["ionization"] / (volume * dt)  # ionizations per m^3 and s
+```
+
+For a boosted process both cover the events in which the incident marker collided, an unbiased
+estimate of the events; `forced` counts the others.
+
 ## Choosing the time step
 
 A marker collides at most once per step, and products do not collide in the step that created

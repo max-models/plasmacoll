@@ -9,7 +9,8 @@
 //    per block; the products are appended through an atomic counter kept in
 //    counts[num_processes + 2] (their order is not that of the candidates), and
 //    `energy_change[0]` is summed per warp;
-//  * `counts` and `energy_change` must be zeroed before the launch.
+//  * the weight sums per process are summed per block in shared memory as well;
+//  * `counts`, `weight_sums` and `energy_change` must be zeroed before the launch.
 // The candidates are distinct markers, so the velocity writes do not race.
 // A template over the element type Real of the velocity rows (float or double, the
 // markers' precision, deduced by cunumpy's CudaKernelTemplate); the arithmetic is
@@ -110,6 +111,7 @@ void mcc_collide(
     Array1D<double> table_energy,
     Array1D<double> table_sigma,
     Array1D<long long> counts,
+    Array1D<double> weight_sums,
     Array1D<long long> product_parent,
     Array2D<double> product_electron,
     Array2D<double> product_ion,
@@ -118,7 +120,9 @@ void mcc_collide(
 ) {
     const long long num_processes = kind.shape[0];
     __shared__ unsigned long long block_counts[MCC_MAX_PROCESSES + 2];
+    __shared__ double block_weights[MCC_MAX_PROCESSES];
     for (int k = threadIdx.x; k < num_processes + 2; k += blockDim.x) block_counts[k] = 0;
+    for (int k = threadIdx.x; k < num_processes; k += blockDim.x) block_weights[k] = 0.0;
     __syncthreads();
 
     const long long c = blockDim.x * (long long)blockIdx.x + threadIdx.x;
@@ -153,6 +157,7 @@ void mcc_collide(
             } else {
                 const long long p = chosen;
                 atomicAdd(&block_counts[p], 1ull);
+                cunumpy_atomic_add(&block_weights[p], weights(i));
                 const double neutral_mass = background_mass(background(p));
                 const double total_mass = mass + neutral_mass;
                 const double reduced_mass = mass * neutral_mass / total_mass;
@@ -220,4 +225,6 @@ void mcc_collide(
     __syncthreads();
     for (int k = threadIdx.x; k < num_processes + 2; k += blockDim.x)
         if (block_counts[k]) cunumpy_atomic_add((unsigned long long*)&counts(k), block_counts[k]);
+    for (int k = threadIdx.x; k < num_processes; k += blockDim.x)
+        if (block_weights[k] != 0.0) cunumpy_atomic_add(&weight_sums(k), block_weights[k]);
 }
