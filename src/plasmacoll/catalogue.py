@@ -4,7 +4,10 @@ A starter catalogue for quick estimates: one entry per process (electron-neutral
 ion-neutral, recombination, detachment), with a reference cross section at a reference
 energy and a coarse curve for plots. The numbers are representative values from the
 sources named in each entry, not evaluated data sets: use `plasmacoll.argon`,
-`plasmacoll.read_lxcat` and the other process sets for physical modelling.
+`plasmacoll.read_lxcat` and the other process sets for physical modelling. The
+entries of the hydrogen ions (H+ + H2 charge exchange, the dissociative
+recombination of H2+ and H3+) are the fits of `plasmacoll.janev` evaluated on
+their grids, with the equation in ``source``.
 
 Example:
     >>> from plasmacoll.catalogue import get_collision_catalogue_entry
@@ -18,6 +21,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from plasmacoll.cross_sections import CrossSection
+from plasmacoll.janev import (
+    JANEV_2003,
+    HydrogenFit,
+    h2plus_dissociative_recombination_fit,
+    h3plus_dissociative_recombination_fit,
+    proton_h2_charge_exchange_fit,
+)
 
 __all__ = [
     "LOW_TEMPERATURE_PLASMA_COLLISION_CATALOGUE",
@@ -83,6 +93,57 @@ class CollisionCatalogueEntry:
             threshold=self.threshold_energy,
             label=f"{self.key} (representative)",
         )
+
+
+def _from_fit(
+    fit: HydrogenFit,
+    key: str,
+    incident: str,
+    background: str,
+    category: str,
+    process: str,
+    description: str,
+    energy_grid: tuple[float, ...],
+    reference_energy: float,
+) -> CollisionCatalogueEntry:
+    """An entry whose curve is ``fit`` on ``energy_grid`` (eV)."""
+    return CollisionCatalogueEntry(
+        key=key,
+        incident_species=incident,
+        background_species=background,
+        category=category,
+        process=process,
+        description=description,
+        reference_cross_section=float(fit(reference_energy)),
+        reference_energy=reference_energy,
+        threshold_energy=fit.threshold,
+        source=f"{JANEV_2003}, {fit.source}",
+        notes=f"The fit {fit.reaction}, evaluated on the grid.",
+        energy_grid=energy_grid,
+        cross_section_curve=tuple(float(fit(energy)) for energy in energy_grid),
+    )
+
+
+_HYDROGEN_ION_ENTRIES = (
+    _from_fit(
+        proton_h2_charge_exchange_fit(0), "Hp_H2_charge_exchange", "H+", "H2",
+        "ion-neutral", "charge-exchange",
+        "Charge exchange of H+ with H2(v=0), forming H2+ (lab energy of H+).",
+        (3.0, 10.0, 30.0, 100.0, 300.0, 1.0e3, 3.0e3), 100.0,
+    ),
+    _from_fit(
+        h2plus_dissociative_recombination_fit(), "e_H2p_dissociative_recombination",
+        "e-", "H2+", "electron-ion", "dissociative-recombination",
+        "Dissociative recombination of H2+ into H(1s) + H(n >= 2).",
+        (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0), 1.0,
+    ),
+    _from_fit(
+        h3plus_dissociative_recombination_fit(), "e_H3p_dissociative_recombination",
+        "e-", "H3+", "electron-ion", "dissociative-recombination",
+        "Dissociative recombination of H3+(v=0) into H2 + H or 3H.",
+        (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0), 1.0,
+    ),
+)  # fmt: skip
 
 
 LOW_TEMPERATURE_PLASMA_COLLISION_CATALOGUE: tuple[CollisionCatalogueEntry, ...] = (
@@ -308,7 +369,7 @@ LOW_TEMPERATURE_PLASMA_COLLISION_CATALOGUE: tuple[CollisionCatalogueEntry, ...] 
             2.2e-19,
         ),
     ),
-)
+) + _HYDROGEN_ION_ENTRIES
 
 _CATALOGUE_BY_KEY = {
     entry.key: entry for entry in LOW_TEMPERATURE_PLASMA_COLLISION_CATALOGUE

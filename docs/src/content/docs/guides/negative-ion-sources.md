@@ -159,6 +159,37 @@ eqs. (63) and (71) against E_CM while HYDHEL, with the same coefficients, uses a
 1 u (twice E_CM), and the prefactor of the attachment rate formula, eq. (125), is 2.95 times
 that of the Maxwellian average of eq. (124), so rates are computed from the cross sections.
 
+The hydrogen ions and the recombination of H⁺ come from the same report:
+
+| Function                                       | Reaction                              | Report                     |
+| ---------------------------------------------- | ------------------------------------- | -------------------------- |
+| `proton_h2_charge_exchange_fit(v)`             | H⁺ + H₂(v) → H + H₂⁺, v = 0..14       | eqs. (144)–(147), table 31 |
+| `h2plus_dissociative_recombination_fit()`      | e + H₂⁺ → H(1s) + H(n ≥ 2), total     | eq. (185)                  |
+| `h2plus_dissociative_recombination_fit(v)`     | the same from H₂⁺(v), v = 0..18       | eq. (186), table 38        |
+| `h3plus_dissociative_recombination_fit()`      | e + H₃⁺(v=0) → H₂ + H, 3H             | eqs. (230), (231)          |
+| `atomic_hydrogen.radiative_recombination_rate` | e + H⁺ → H(n) + hν, Maxwellian rate   | eqs. (21), (22)            |
+| `atomic_hydrogen.three_body_recombination_rate`| e + H⁺ + e → H(n) + e, Maxwellian rate| eq. (25)                   |
+
+```python
+from plasmacoll.atomic_hydrogen import radiative_recombination_rate
+from plasmacoll.janev import (
+    h2plus_dissociative_recombination_fit,
+    proton_h2_charge_exchange_fit,
+)
+
+proton_h2_charge_exchange_fit(6)(1.0)  # m^2 at 1 eV, exothermic for v >= 4
+recombination = h2plus_dissociative_recombination_fit().cross_section(10.0)
+radiative_recombination_rate("1s", 2.0)  # m^3/s at T_e = 2 eV
+```
+
+The total of eq. (185) is the measured cross section, for the population of H₂⁺(v) that
+electron impact on H₂(v=0) forms (table 25, `H2PLUS_ELECTRON_IMPACT_POPULATIONS`); the
+levels of eq. (186) average to it within 2 % below 0.3 eV. Two points to know: the H₃⁺ fit
+gives a thermal rate of 3.8e-8 cm³/s at 300 K, below the 1–2e-7 cm³/s the report's text
+quotes for the storage rings; and eq. (25) prints the Saha factor of the three-body rate as
+n²a₀³(πRy/T)^{3/2}, 8 times less than the n²(h²/2πm_eT)^{3/2} of detailed balance, which
+`three_body_recombination_rate` uses, with the ionization rate of Vriens and Smeets.
+
 The report leaves out elastic collisions. `plasmacoll.hydrogen_elastic` has them for e + H and
 e + H₂: the closed-form fits of R. M. Park et al., "Anisotropic angular scattering models of
 elastic electron-neutral collisions for Monte Carlo plasma simulations", Plasma Sources Sci.

@@ -6,6 +6,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Shipped hydrogen-ion data from Janev, Reiter and Samm, Jül-4105 (2003):
+  `proton_h2_charge_exchange_fit(v)` (H⁺ + H₂(v), v = 0..14, eqs. (144)–(147), table 31),
+  `h2plus_dissociative_recombination_fit` (total, eq. (185), and per level v = 0..18, eq.
+  (186), table 38), `h3plus_dissociative_recombination_fit` (eqs. (230), (231)), the
+  Maxwellian `radiative_recombination_rate` (eqs. (21), (22)) and
+  `three_body_recombination_rate` (detailed balance of the ionization; the report's eq. (25)
+  prints a Saha factor 8 times too small) of H⁺, and their catalogue entries
+  (`Hp_H2_charge_exchange`, `e_H2p_dissociative_recombination`,
+  `e_H3p_dissociative_recombination`). `test_shipped_data.py` checks each against values the
+  report prints. `PLANCK` in `plasmacoll.constants`.
 - PLACEHOLDER collision data for titanium in `METAL_COLLISION_DATA`, so
   `metal_collision_set("Ti")` gives a titanium-like target next to copper (the mass and the
   ionization energies are checked, the rest are guesses of Cu's size).

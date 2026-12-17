@@ -10,6 +10,8 @@ from __future__ import annotations
 ELEMENTARY_CHARGE = 1.602176634e-19
 #: Boltzmann constant in J/K (exact).
 BOLTZMANN = 1.380649e-23
+#: Planck constant in J s (exact).
+PLANCK = 6.62607015e-34
 #: Electron mass in kg.
 ELECTRON_MASS = 9.1093837015e-31
 #: Proton mass in kg.

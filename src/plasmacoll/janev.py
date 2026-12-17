@@ -26,6 +26,12 @@ key                                   reaction                                  
 ``proton_h2_charge_exchange``         H+ + H2(v=0) -> H + H2+                    eqs. (144), (145),
                                                                                  table 31
 ``hminus_h2_detachment``              H- + H2(v=0) -> H + H2 + e                 eq. (159)
+``proton_h2_charge_exchange_v``       H+ + H2(v) -> H + H2+, v = 0..14           eqs. (144) to (147),
+                                                                                 table 31
+``h2plus_dissociative_recombination`` e + H2+ -> H(1s) + H(n >= 2), total        eq. (185)
+``h2plus_dissociative_recombination`` e + H2+(v) -> H(1s) + H(n >= 2), v = 0..18 eq. (186), table 38
+``_v``
+``h3plus_dissociative_recombination`` e + H3+(v=0) -> H2 + H, 3H                 eqs. (230), (231)
 ====================================  =========================================  ===================
 
 Energies are in eV and cross sections in m^2 (the report's are in cm^2).
@@ -52,6 +58,13 @@ energy of eq. (159) in keV, but its magnitudes (the maximum of 1e-15 cm^2 at 2
 to 8 keV, its Figure 34) and its threshold of 2.18 eV hold with the energy in
 eV, which this module uses.
 
+The per-level fits are functions of the level: `proton_h2_charge_exchange_fit`,
+`h2plus_dissociative_recombination_fit` (no level: the total of eq. (185)) and
+`h3plus_dissociative_recombination_fit`. The dissociative recombinations are
+against the electron's energy relative to the ion (``"center_of_mass"``).
+Table 25's measured population of H2+(v) formed by electron impact on H2(v=0),
+behind eq. (185), is `H2PLUS_ELECTRON_IMPACT_POPULATIONS`.
+
 The electron excitation of H2 starts from H2(X, v=0), as the report's fits do.
 The dissociative attachment depends strongly on the vibrational level:
 `dissociative_attachment` weights the levels with a
@@ -75,15 +88,23 @@ from plasmacoll.vibrational import VibrationalDistribution
 __all__ = [
     "DISSOCIATIVE_ATTACHMENT_E0",
     "DISSOCIATIVE_ATTACHMENT_LEVELS",
+    "H2PLUS_DISSOCIATIVE_RECOMBINATION_LEVELS",
+    "H2PLUS_ELECTRON_IMPACT_POPULATIONS",
+    "H3PLUS_DISSOCIATIVE_RECOMBINATION_BRANCHING",
     "HMINUS_H_COEFFICIENTS",
     "H_MINUS_BINDING_ENERGY",
     "JANEV_2003",
     "JANEV_FITS",
     "MUTUAL_NEUTRALIZATION_COEFFICIENTS",
+    "PROTON_H2_CHARGE_EXCHANGE_LEVELS",
+    "PROTON_H2_CHARGE_EXCHANGE_MAX_LEVEL",
     "HydrogenFit",
     "dissociative_attachment",
     "dissociative_attachment_fit",
     "dissociative_attachment_levels",
+    "h2plus_dissociative_recombination_fit",
+    "h3plus_dissociative_recombination_fit",
+    "proton_h2_charge_exchange_fit",
 ]
 
 #: The report the fits come from.
@@ -428,30 +449,54 @@ def _hminus_detachment(energy: np.ndarray) -> np.ndarray:
     )
 
 
-#: Table 31, v = 0: E_0v (eV), a_1..a_6 and b_1..b_11 of eqs. (145a), (145b).
-_PROTON_H2_CX_E0 = 2.67
-_PROTON_H2_CX_A = (18.60, -1.66, 2.53, 1.93, 0.0, 0.0)
-_PROTON_H2_CX_B = (
-    17.3, 105.0, 2.0, 1.0e4, -1.12, 3.64e-4, 0.90, 5.03e-19, 4.00, 5.87e-28, 5.50,
+#: Table 31: (E_0v [eV], (a_1..a_6), (b_1..b_11)) of eqs. (145a), (145b) for
+#: H+ + H2(X, v) -> H + H2+, v = 0..8 (E_0v the lab-frame threshold).
+PROTON_H2_CHARGE_EXCHANGE_LEVELS: tuple[
+    tuple[float, tuple[float, ...], tuple[float, ...]], ...
+] = (
+    (2.67, (18.60, -1.66, 2.53, 1.93, 0.0, 0.0),
+     (17.3, 105.0, 2.0, 1.0e4, -1.12, 3.64e-4, 0.90, 5.03e-19, 4.00, 5.87e-28, 5.50)),
+    (1.74, (2.51, -0.56, 4.21, 4.07, 1.0e-5, 1.00),
+     (58.0, 11.28, 0.246, 1.00, 0.00, 3.92e-5, 1.11, 4.95e-17, 3.65, 3.88e-26, 5.20)),
+    (1.17, (3.01, -0.63, 7.04, 10.74, 1.0e-5, 1.00),
+     (26.53, 25.20, 0.65, 1.00, 0.00, 1.56e-6, 1.45, 5.50e-19, 4.00, 8.50e-27, 5.30)),
+    (0.48, (4.50, -0.57, 5.00, 14.62, 1.0e-5, 1.00),
+     (39.50, 9.35, 0.51, 1.00, 0.00, 5.32e-7, 1.60, 3.52e-20, 4.25, 3.50e-27, 5.40)),
+    (0.0, (24.0, 0.32, 0.0, 0.0, 0.145, 1.84),
+     (10.8, 0.0, 0.0, 1.00, -0.297, 2.92e-4, 0.76, 4.93e-11, 2.35, 2.62e-27, 5.50)),
+    (0.0, (11.75, 0.092, 0.0, 0.0, 3.86e-3, 2.86),
+     (20.0, 0.0, 0.0, 1.00, -0.193, 1.36e-5, 1.15, 4.46e-12, 2.61, 4.31e-27, 5.50)),
+    (0.0, (11.58, 0.091, 0.0, 0.0, 3.84e-3, 2.87),
+     (20.04, 0.0, 0.0, 1.00, -0.192, 1.34e-5, 1.15, 4.46e-12, 2.61, 4.31e-27, 5.50)),
+    (0.0, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+     (33.0, 0.0, 0.0, 1.00, -0.022, 1.22e-2, 0.36, 6.51e-8, 1.78, 3.25e-23, 4.86)),
+    (0.0, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+     (30.0, 0.0, 0.0, 1.00, -0.017, 1.87e-2, 0.375, 9.0e-10, 2.18, 1.85e-25, 5.25)),
 )  # fmt: skip
+#: The highest level of the charge-exchange fits (eqs. (146), (147) for v >= 9).
+PROTON_H2_CHARGE_EXCHANGE_MAX_LEVEL = 14
 
 
-def _proton_h2_charge_exchange(energy: np.ndarray) -> np.ndarray:
-    """Eqs. (144), (145): H+ + H2(v=0) -> H + H2+ [1e-16 cm^2], E the proton's lab energy."""
-    a1, a2, a3, a4, a5, a6 = _PROTON_H2_CX_A
-    b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11 = _PROTON_H2_CX_B
-    low = (
-        a1
-        * energy**a2
-        * (1.0 - (_PROTON_H2_CX_E0 / energy) ** a3) ** a4
-        * np.exp(-a5 * energy**a6)
-    )
-    high = (
-        b1
-        * np.exp(-b2 / energy**b3)
-        / (b4 * energy**b5 + b6 * energy**b7 + b8 * energy**b9 + b10 * energy**b11)
-    )
-    return _A2 * (low + high)
+def _charge_exchange_table31(level: int) -> Callable[[np.ndarray], np.ndarray]:
+    """Eqs. (144), (145) with the parameters of table 31 [m^2], E the proton's lab energy."""
+    e0, (a1, a2, a3, a4, a5, a6), b = PROTON_H2_CHARGE_EXCHANGE_LEVELS[level]
+    b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11 = b
+
+    def fit(energy: np.ndarray) -> np.ndarray:
+        low = (
+            a1
+            * energy**a2
+            * (1.0 - (e0 / energy) ** a3) ** a4
+            * np.exp(-a5 * energy**a6)
+        )
+        high = (
+            b1
+            * np.exp(-b2 / energy**b3)
+            / (b4 * energy**b5 + b6 * energy**b7 + b8 * energy**b9 + b10 * energy**b11)
+        )
+        return _A2 * (low + high)
+
+    return fit
 
 
 def _hminus_h2_detachment(energy: np.ndarray) -> np.ndarray:
@@ -610,7 +655,7 @@ def _fits() -> dict[str, HydrogenFit]:
         ),
         HydrogenFit(
             "proton_h2_charge_exchange", "H+ + H2(v=0) -> H + H2+",
-            "eqs. (144) and (145), table 31", 2.67, "lab", _proton_h2_charge_exchange,
+            "eqs. (144) and (145), table 31", 2.67, "lab", _charge_exchange_table31(0),
         ),
         HydrogenFit(
             "hminus_h2_detachment", "H- + H2(v=0) -> H + H2 + e", "eq. (159)",
@@ -751,4 +796,307 @@ def dissociative_attachment(
             f"e + H2(v) -> H- + H at T_vib = {distribution.temperature_ev:.3g} eV: "
             f"{_SHORT}, eq. (124), table 27"
         ),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# H+ + H2(v) charge exchange, eqs. (144) to (147), table 31.
+# --------------------------------------------------------------------------- #
+
+
+def _charge_exchange_resonant(level: int) -> Callable[[np.ndarray], np.ndarray]:
+    """Eqs. (146), (147) for v >= 9 [m^2], E the proton's lab energy."""
+    f = 1.0 if level == 9 else 1.97 / (level - 8) ** 1.23
+
+    def fit(energy: np.ndarray) -> np.ndarray:
+        return (
+            _A2
+            * 27.0
+            * f
+            / (energy**0.033 + 9.85e-10 * energy**2.16 + 1.66e-25 * f * energy**5.25)
+        )
+
+    return fit
+
+
+def _charge_exchange_rules() -> dict:
+    """The SymPy rules of `proton_h2_charge_exchange_fit` at v = 5 and 10 (for the tests)."""
+    import sympy
+
+    e = sympy.symbols("energy", positive=True)
+    f = sympy.Float
+    low = f(11.75) * e ** f(0.092) * sympy.exp(-f(3.86e-3) * e ** f(2.86))
+    high = f(20.0) / (
+        e ** f(-0.193)
+        + f(1.36e-5) * e ** f(1.15)
+        + f(4.46e-12) * e ** f(2.61)
+        + f(4.31e-27) * e ** f(5.50)
+    )
+    fv = f(1.97) / f(2) ** f(1.23)
+    resonant = (
+        f(27.0)
+        * fv
+        / (e ** f(0.033) + f(9.85e-10) * e ** f(2.16) + f(1.66e-25) * fv * e ** f(5.25))
+    )
+    return {
+        "table31": Rule(
+            f(1.0e-20) * (low + high),
+            implementation=lambda energy: proton_h2_charge_exchange_fit(5)(energy),
+            ranges={"energy": (0.1, 1.0e5)},
+        ),
+        "resonant": Rule(
+            f(1.0e-20) * resonant,
+            implementation=lambda energy: proton_h2_charge_exchange_fit(10)(energy),
+            ranges={"energy": (0.1, 1.0e5)},
+        ),
+    }
+
+
+@method(
+    equations={
+        "table31": r"\sigma_v = a_1 E^{a_2}\Big(1 - \Big(\frac{E_{0v}}{E}\Big)^{a_3}\Big)^{a_4} e^{-a_5 E^{a_6}} + \frac{b_1 e^{-b_2/E^{b_3}}}{b_4 E^{b_5} + b_6 E^{b_7} + b_8 E^{b_9} + b_{10} E^{b_{11}}} \quad [10^{-16}\,\mathrm{cm}^2], \qquad v \le 8, \ \text{eqs. (144), (145), table 31}",
+        "resonant": r"\sigma_v = \frac{27.0\,f(v)}{E^{0.033} + 9.85\cdot10^{-10}E^{2.16} + 1.66\cdot10^{-25}f(v)E^{5.25}}, \qquad f(9) = 1, \ f(v \ge 10) = \frac{1.97}{(v - 8)^{1.23}}, \qquad \text{eqs. (146), (147)}",
+    },
+    assumptions=(
+        r"$E$ the proton's energy with the molecule at rest (lab) in eV; total over the final $v'$ of H$_2^+$",
+        r"valid from the threshold $E_{0v}$ (thermal energies for the exothermic $v \ge 4$) to about 200 keV; above, the fit's power-law tail is kept, an extrapolation",
+        r"the report's 10 to 20 % accuracy for v = 0; the $v \ge 1$ fits rest on IOSA and trajectory surface-hopping calculations",
+    ),
+    references=(
+        "[Janev, Reiter and Samm, Jül-4105 (2003)](https://eirene.de/Documentation/report_4105.pdf), eqs. (144) to (147), table 31",
+    ),
+    symbolic=lambda: _charge_exchange_rules(),
+)
+def proton_h2_charge_exchange_fit(level: int) -> HydrogenFit:
+    """The charge exchange H+ + H2(X, v) -> H + H2+ of one level, eqs. (144) to (147).
+
+    The total over the final levels of H2+, against the proton's energy with the
+    molecule at rest. Table 31 gives the parameters of eqs. (145a), (145b) for
+    v = 0..8 (endothermic up to v = 3, with the lab threshold E_0v); eqs. (146),
+    (147) are the resonant v >= 9. Above 20 to 25 keV all levels approach v = 0.
+
+    Args:
+        level: The vibrational level v of H2, 0 to 14.
+    """
+    if not 0 <= level <= PROTON_H2_CHARGE_EXCHANGE_MAX_LEVEL:
+        raise ValueError(f"level must be in [0, {PROTON_H2_CHARGE_EXCHANGE_MAX_LEVEL}]")
+    if level < len(PROTON_H2_CHARGE_EXCHANGE_LEVELS):
+        threshold = PROTON_H2_CHARGE_EXCHANGE_LEVELS[level][0]
+        function, source = (
+            _charge_exchange_table31(level),
+            "eqs. (144), (145), table 31",
+        )
+    else:
+        threshold = 0.0
+        function, source = _charge_exchange_resonant(level), "eqs. (146), (147)"
+    return HydrogenFit(
+        f"proton_h2_charge_exchange_{level}",
+        f"H+ + H2(X, v={level}) -> H + H2+",
+        source,
+        threshold,
+        "lab",
+        function,
+        valid_from=0.0 if threshold > 0.0 else 1.0e-2,
+        valid_to=2.0e5,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Dissociative recombination of H2+ (eqs. (185), (186)) and H3+ (eqs. (230), (231)).
+# --------------------------------------------------------------------------- #
+
+#: Table 38: (A, a, alpha, b, beta, E_c [eV]) of eq. (186) for e + H2+(v), v = 0..18;
+#: b = 0 (no resonance term) for v >= 8, where the table has none.
+H2PLUS_DISSOCIATIVE_RECOMBINATION_LEVELS: tuple[tuple[float, ...], ...] = (
+    (3.758, 0.69, 1.37, 0.350, 0.12, 9.0),
+    (5.037, 0.56, 1.54, 0.422, 0.18, 7.0),
+    (2.505, 0.66, 1.82, 1.391, 0.22, 5.5),
+    (4.575, 0.0025, 3.12, 1.292, 0.28, 4.5),
+    (16.72, 0.011, 3.12, 0.443, 0.66, 3.5),
+    (34.04, 0.026, 3.14, 0.199, 0.60, 2.5),
+    (28.32, 0.018, 3.14, 1.708, 0.80, 2.0),
+    (52.83, 0.056, 3.14, 0.269, 0.85, 1.5),
+    (85.23, 0.17, 2.96, 0.0, 0.0, 0.0),
+    (133.43, 0.43, 2.85, 0.0, 0.0, 0.0),
+    (114.37, 0.41, 2.84, 0.0, 0.0, 0.0),
+    (92.04, 0.71, 2.52, 0.0, 0.0, 0.0),
+    (66.71, 0.52, 2.58, 0.0, 0.0, 0.0),
+    (50.65, 0.39, 2.68, 0.0, 0.0, 0.0),
+    (37.58, 0.38, 2.58, 0.0, 0.0, 0.0),
+    (28.86, 0.37, 2.56, 0.0, 0.0, 0.0),
+    (21.29, 0.40, 2.56, 0.0, 0.0, 0.0),
+    (10.46, 0.37, 2.55, 0.0, 0.0, 0.0),
+    (3.16, 0.44, 2.50, 0.0, 0.0, 0.0),
+)
+#: Table 25, "Ref. [148]": the populations of H2+(v') formed by electron impact on
+#: H2(v = 0), v' = 0..18, measured; the population behind the total of eq. (185).
+H2PLUS_ELECTRON_IMPACT_POPULATIONS: tuple[float, ...] = (
+    0.119, 0.190, 0.188, 0.152, 0.125, 0.075, 0.052, 0.037, 0.024, 0.016,
+    0.0117, 0.0082, 0.0057, 0.00374, 0.00258, 0.00175, 0.00109, 0.00056, 0.00012,
+)  # fmt: skip
+#: Section 8.1.3: the branching of e + H3+(v=0) below 0.3 eV into H2 + H and 3H.
+H3PLUS_DISSOCIATIVE_RECOMBINATION_BRANCHING: dict[str, float] = {
+    "H2 + H": 0.24,
+    "H + H + H": 0.76,
+}
+
+
+def _h2plus_dr(
+    big_a: float, a: float, alpha: float, b: float, beta: float, e_c: float
+) -> Callable[[np.ndarray], np.ndarray]:
+    """Eqs. (185), (186) [m^2], E the collision energy in eV."""
+
+    def fit(energy: np.ndarray) -> np.ndarray:
+        direct = 1.0 / (energy**0.665 * (1.0 + 1.1 * energy**0.512 + a * energy**alpha))
+        return _A2 * big_a * (direct + b * np.exp(-beta * (energy - e_c) ** 2))
+
+    return fit
+
+
+def _h2plus_total(energy: np.ndarray) -> np.ndarray:
+    """Eq. (185) [m^2]: as eq. (186) with 1.10, 0.011, 3.10 and the resonance at 6.05 eV."""
+    direct = 1.0 / (energy**0.665 * (1.0 + 1.10 * energy**0.512 + 0.011 * energy**3.10))
+    return _A2 * 17.3 * (direct + 0.133 * np.exp(-0.35 * (energy - 6.05) ** 2))
+
+
+def _h3plus_dr(energy: np.ndarray) -> np.ndarray:
+    """Eqs. (230), (231) [m^2], E the relative energy in eV."""
+    low = 3.00 / (energy**0.725 * (1.0 + 4.45 * energy**1.20))
+    below = 0.0646 * energy**1.478
+    above = 634.22 / energy**2.605
+    return _A2 * (low + 1.0 / (1.0 / below + 1.0 / above))
+
+
+def _recombination_rules() -> dict:
+    """The SymPy rules of the dissociative recombination fits (for the tests)."""
+    import sympy
+
+    e = sympy.symbols("energy", positive=True)
+    f = sympy.Float
+    total = f(17.3) * (
+        1 / (e ** f(0.665) * (1 + f(1.10) * e ** f(0.512) + f(0.011) * e ** f(3.10)))
+        + f(0.133) * sympy.exp(-f(0.35) * (e - f(6.05)) ** 2)
+    )
+    level = f(34.04) * (
+        1 / (e ** f(0.665) * (1 + f(1.1) * e ** f(0.512) + f(0.026) * e ** f(3.14)))
+        + f(0.199) * sympy.exp(-f(0.60) * (e - f(2.5)) ** 2)
+    )
+    a2 = f(1.0e-20)
+    return {
+        "h2plus_total": Rule(
+            a2 * total,
+            implementation=lambda energy: h2plus_dissociative_recombination_fit()(
+                energy
+            ),
+            ranges={"energy": (0.01, 10.0)},
+        ),
+        "h2plus_level": Rule(
+            a2 * level,
+            implementation=lambda energy: h2plus_dissociative_recombination_fit(5)(
+                energy
+            ),
+            ranges={"energy": (0.01, 10.0)},
+        ),
+    }
+
+
+def _h3plus_rules() -> dict:
+    """The SymPy rule of `h3plus_dissociative_recombination_fit` (for the tests)."""
+    import sympy
+
+    e = sympy.symbols("energy", positive=True)
+    f = sympy.Float
+    high = 1 / (1 / (f(0.0646) * e ** f(1.478)) + e ** f(2.605) / f(634.22))
+    h3 = f(3.00) / (e ** f(0.725) * (1 + f(4.45) * e ** f(1.20))) + high
+    return {
+        "h3plus": Rule(
+            f(1.0e-20) * h3,
+            implementation=lambda energy: h3plus_dissociative_recombination_fit()(
+                energy
+            ),
+            ranges={"energy": (1.0e-3, 30.0)},
+        )
+    }
+
+
+@method(
+    equations={
+        "h2plus_total": r"\sigma_\mathrm{DR}^\mathrm{tot} = 17.3\Big\{\frac{1}{E^{0.665}(1 + 1.10E^{0.512} + 0.011E^{3.10})} + 0.133\,e^{-0.35(E - 6.05)^2}\Big\} \quad [10^{-16}\,\mathrm{cm}^2], \qquad \text{eq. (185)}",
+        "h2plus_level": r"\sigma_\mathrm{DR}(v) = A\Big\{\frac{1}{E^{0.665}(1 + 1.1E^{0.512} + aE^\alpha)} + b\,e^{-\beta(E - E_c)^2}\Big\}, \qquad \text{eq. (186), table 38}",
+    },
+    assumptions=(
+        r"$E$ the electron's energy relative to the ion in eV (centre of mass, equal to the lab energy to $O(m_e/M)$)",
+        r"e + H$_2^+$: eq. (185) is the total over the measured H$_2^+$ population of table 25 (Ref. [148]), valid from 0.01 to 10 eV, 10 to 15 % accuracy up to 3 eV; eq. (186) per level v = 0..18 from MQDT calculations normalised to it, the resonance term only for $v \le 7$",
+        r"beyond the range of validity the end values hold (`HydrogenFit`)",
+    ),
+    references=(
+        "[Janev, Reiter and Samm, Jül-4105 (2003)](https://eirene.de/Documentation/report_4105.pdf), eqs. (185), (186), tables 25, 38",
+    ),
+    symbolic=lambda: _recombination_rules(),
+)
+def h2plus_dissociative_recombination_fit(level: int | None = None) -> HydrogenFit:
+    """The dissociative recombination e + H2+(v) -> H + H(n >= 2), eqs. (185), (186).
+
+    Args:
+        level: The vibrational level v of H2+, 0 to 18 (eq. (186), table 38);
+            ``None`` for the total over the population of H2+ formed by
+            electron impact on H2(v = 0) (eq. (185)), which the measurements
+            have.
+    """
+    if level is None:
+        return HydrogenFit(
+            "h2plus_dissociative_recombination",
+            "e + H2+ -> H(1s) + H(n >= 2)",
+            "eq. (185)",
+            0.0,
+            "center_of_mass",
+            _h2plus_total,
+            valid_from=0.01,
+            valid_to=10.0,
+        )
+    if not 0 <= level < len(H2PLUS_DISSOCIATIVE_RECOMBINATION_LEVELS):
+        raise ValueError(
+            f"level must be in [0, {len(H2PLUS_DISSOCIATIVE_RECOMBINATION_LEVELS) - 1}]"
+        )
+    return HydrogenFit(
+        f"h2plus_dissociative_recombination_{level}",
+        f"e + H2+(v={level}) -> H(1s) + H(n >= 2)",
+        "eq. (186), table 38",
+        0.0,
+        "center_of_mass",
+        _h2plus_dr(*H2PLUS_DISSOCIATIVE_RECOMBINATION_LEVELS[level]),
+        valid_from=0.01,
+        valid_to=10.0,
+    )
+
+
+@method(
+    equations={
+        "h3plus": r"\sigma_\mathrm{DR} = \frac{3.00}{E^{0.725}(1 + 4.45E^{1.20})} + \Big(\frac{1}{0.0646E^{1.478}} + \frac{E^{2.605}}{634.22}\Big)^{-1} \quad [10^{-16}\,\mathrm{cm}^2], \qquad \text{eqs. (230), (231)}",
+    },
+    assumptions=(
+        r"H$_3^+$ in v = 0, $E$ the relative energy in eV, from $5\cdot10^{-4}$ to 30 eV; the end values beyond",
+        r"the two channels summed: below 0.3 eV 24 % H$_2$ + H, 76 % 3H (`H3PLUS_DISSOCIATIVE_RECOMBINATION_BRANCHING`)",
+    ),
+    references=(
+        "[Janev, Reiter and Samm, Jül-4105 (2003)](https://eirene.de/Documentation/report_4105.pdf), eqs. (230), (231), section 8.1.3",
+    ),
+    symbolic=lambda: _h3plus_rules(),
+)
+def h3plus_dissociative_recombination_fit() -> HydrogenFit:
+    """The dissociative recombination e + H3+(v=0) -> H2 + H or 3H, eqs. (230), (231).
+
+    The total of the two channels, fitted to the storage-ring measurement
+    (CRYRING) from 5e-4 to 30 eV; `H3PLUS_DISSOCIATIVE_RECOMBINATION_BRANCHING`
+    has their shares below 0.3 eV.
+    """
+    return HydrogenFit(
+        "h3plus_dissociative_recombination",
+        "e + H3+(v=0) -> H2 + H, H + H + H",
+        "eqs. (230), (231)",
+        0.0,
+        "center_of_mass",
+        _h3plus_dr,
+        valid_from=5.0e-4,
+        valid_to=30.0,
     )

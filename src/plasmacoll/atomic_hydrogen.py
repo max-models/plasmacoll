@@ -15,6 +15,8 @@ e + H(n=2) -> e + H(n=3)              eq. (5), parameters in section 2.1.1 B
 e + H(n) -> e + H(m), other           eqs. (6), (9) and (10), Johnson (1972)
 e + H(n) -> 2e + H+, n = 1, 2, 3      eq. (14), table 3
 e + H(n) -> 2e + H+, n >= 4           eqs. (15) and (16), Johnson (1972)
+e + H+ -> H(n) + hv, rate             eq. (21) (1s, 2s, 2p), eq. (22) (n >= 3)
+e + H+ + e -> H(n) + e, rate          eq. (25): detailed balance of the ionization
 ====================================  =================================================
 
 The absorption oscillator strengths ``f_nm`` of Johnson, eqs. (11) to (13),
@@ -38,6 +40,16 @@ L. Vriens and A. H. M. Smeets, Phys. Rev. A 22, 940 (1980), eqs. (17) and (8),
 fitted to classical and Born results for any ``n`` (stated accuracy about 20%
 for ``n >= 3``): rate coefficients, not cross sections, so for a Maxwellian
 electron distribution only.
+
+The recombination of section 2.1.4 is given as Maxwellian rate coefficients:
+`radiative_recombination_rate` (eqs. (21), (22)) and
+`three_body_recombination_rate`. Eq. (25) prints the three-body rate as
+``n^2 a_0^3 (pi Ry / T)^(3/2) exp(I_n / T) K_ion(n)``, the detailed balance of
+the ionization; the Saha factor of detailed balance is ``n^2 (h^2 / (2 pi m_e
+T))^(3/2)`` (``g_n = 2 n^2`` over the electron's 2 and the proton's 1), which
+is ``8 n^2 a_0^3 (pi Ry / T)^(3/2)``: the printed prefactor is 8 times too
+small. `three_body_recombination_rate` uses the exact Saha factor, with the
+Vriens and Smeets ionization rate.
 """
 
 from __future__ import annotations
@@ -47,6 +59,7 @@ import math
 import numpy as np
 from methodcard import Rule, method
 
+from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PLANCK
 from plasmacoll.janev import HydrogenFit
 from plasmacoll.units import to_array
 
@@ -59,6 +72,8 @@ __all__ = [
     "ionization_energy",
     "ionization_fit",
     "oscillator_strength",
+    "radiative_recombination_rate",
+    "three_body_recombination_rate",
     "transition_energy",
     "vriens_smeets_excitation_rate",
     "vriens_smeets_ionization_rate",
@@ -75,6 +90,12 @@ _A2 = 1.0e-20
 _CM2 = 1.0e-4
 #: 1 cm^3 in m^3.
 _CM3 = 1.0e-6
+#: Eq. (21): (A_nl [1e-14 cm^3/s], chi_nl) of the radiative capture into 1s, 2s, 2p.
+_RADIATIVE_1S_2S_2P: dict[str, tuple[int, float, float]] = {
+    "1s": (1, 3.92, 0.35),
+    "2s": (2, 2.47, 0.12),
+    "2p": (2, 6.22, 0.61),
+}
 #: sigma_0 of eqs. (4c) and (5) [1e-16 cm^2 eV].
 _SIGMA0 = 5.984
 
@@ -621,3 +642,143 @@ def hydrogen_atom_processes(
         )
     )
     return processes
+
+
+def _scaled_e1(x: np.ndarray) -> np.ndarray:
+    """``exp(x) E_1(x)`` for ``x > 0``, to about 1e-12 relative.
+
+    The series of ``E_1`` for ``x <= 1`` and Laguerre's continued fraction
+    ``1 / (x + 1 - 1 / (x + 3 - 4 / (x + 5 - ...)))`` above, evaluated from its
+    80th term back (Abramowitz and Stegun 5.1.11 and 5.1.22).
+    """
+    x = np.asarray(x, dtype=float)
+    small = np.minimum(x, 1.0)
+    term = np.ones_like(small)
+    series = np.zeros_like(small)
+    for k in range(1, 40):
+        term = term * (-small) / k
+        series = series - term / k
+    e1_small = -np.euler_gamma - np.log(small) + series
+    large = np.maximum(x, 1.0)
+    fraction = large + 161.0
+    for k in range(80, 0, -1):
+        fraction = large + 2 * k - 1 - k * k / fraction
+    return np.where(x <= 1.0, np.exp(small) * e1_small, 1.0 / fraction)
+
+
+def _radiative_rules() -> dict:
+    """The SymPy rules of `radiative_recombination_rate` (for the tests)."""
+    import sympy
+
+    t = sympy.symbols("temperature", positive=True)
+    f = sympy.Float
+    beta = f(13.6) / t
+    capture_1s = f(1.0e-20) * f(3.92) * beta ** f(1.5) / (beta + f(0.35))
+    beta3 = f(13.6) / 9 / t
+    kramers = (
+        f(1.0e-20)
+        * f(5.201)
+        * beta3 ** f(1.5)
+        * sympy.exp(beta3)
+        * sympy.expint(1, beta3)
+    )
+    return {
+        "capture": Rule(
+            capture_1s,
+            implementation=lambda temperature: radiative_recombination_rate(
+                "1s", temperature
+            ),
+            ranges={"temperature": (0.1, 100.0)},
+        ),
+        "kramers": Rule(
+            kramers,
+            implementation=lambda temperature: radiative_recombination_rate(
+                3, temperature
+            ),
+            ranges={"temperature": (0.1, 100.0)},
+        ),
+    }
+
+
+@method(
+    equations={
+        "capture": r"\alpha_\mathrm{rec}^\mathrm{rad}(nl) = A_{nl}\Big(\frac{I_n}{R_y}\Big)^{1/2}\frac{\beta_n^{3/2}}{\beta_n + \chi_{nl}} \quad [10^{-14}\,\mathrm{cm^3/s}], \qquad \beta_n = \frac{I_n}{T}, \qquad nl = 1s, 2s, 2p, \ \text{eq. (21)}",
+        "kramers": r"\alpha_\mathrm{rec}^\mathrm{rad}(n) = 5.201\,\beta_n^{3/2}\,e^{\beta_n}E_1(\beta_n) \quad [10^{-14}\,\mathrm{cm^3/s}], \qquad n \ge 3, \ \text{eq. (22)}",
+    },
+    assumptions=(
+        r"a Maxwellian electron distribution of temperature $T$ (eV); $I_n = 13.6/n^2$ eV, $R_y = 13.60$ eV",
+        r"$A_{1s,2s,2p} = 3.92, 2.47, 6.22$, $\chi_{1s,2s,2p} = 0.35, 0.12, 0.61$; $n = 2$ is $2s + 2p$; $n \ge 3$ in Kramers' approximation",
+    ),
+    references=(
+        "[Janev, Reiter and Samm, Jül-4105 (2003)](https://eirene.de/Documentation/report_4105.pdf), eqs. (21), (22)",
+    ),
+    symbolic=lambda: _radiative_rules(),
+)
+def radiative_recombination_rate(
+    level: int | str, temperature: np.ndarray | float
+) -> np.ndarray:
+    """Return the Maxwellian rate coefficient of ``e + H+ -> H(level) + hv`` in m^3/s.
+
+    Eq. (21) for ``"1s"``, ``"2s"`` and ``"2p"`` (``2`` is their sum, ``1``
+    is ``"1s"``), Kramers' eq. (22) for ``n >= 3``. Sum over the levels for the
+    total: the terms fall as ``n^-3`` (times a logarithm).
+
+    Args:
+        level: ``"1s"``, ``"2s"``, ``"2p"`` or the principal quantum number.
+        temperature: ``kT_e`` in eV, a number or an array; also an astropy
+            Quantity (in K or eV) or a string such as ``"3 eV"``.
+    """
+    t = np.asarray(to_array(temperature, "eV", "temperature"), dtype=float)
+    if level in (1, 2):
+        names = ("1s",) if level == 1 else ("2s", "2p")
+        return sum(radiative_recombination_rate(name, t) for name in names)
+    if isinstance(level, str):
+        if level not in _RADIATIVE_1S_2S_2P:
+            raise ValueError(f"level must be 1s, 2s, 2p or an integer, not {level!r}")
+        n, big_a, chi = _RADIATIVE_1S_2S_2P[level]
+        beta = ionization_energy(n) / t
+        ratio = ionization_energy(n) / HYDROGEN_RYDBERG
+        return 1.0e-14 * _CM3 * big_a * ratio**0.5 * beta**1.5 / (beta + chi)
+    _check_level(level)
+    beta = ionization_energy(level) / t
+    return 1.0e-14 * _CM3 * 5.201 * beta**1.5 * _scaled_e1(beta)
+
+
+@method(
+    equations={
+        "saha": r"K_{3b}(n) = n^2\Big(\frac{h^2}{2\pi m_e T}\Big)^{3/2} e^{I_n/T}\,K_\mathrm{ion}(n) \quad [\mathrm{m^6/s}], \qquad I_n = \frac{13.6}{n^2}\ \mathrm{eV}",
+    },
+    assumptions=(
+        r"detailed balance of the ionization in a Maxwellian of electrons at $T$ (eV), statistical weights $2n^2$, 2 and 1 of H($n$), the electron and H$^+$",
+        r"$K_\mathrm{ion}(n)$ of Vriens and Smeets (`vriens_smeets_ionization_rate`), about 20 % for $n \ge 3$",
+        r"the report's eq. (25) prints the Saha factor as $n^2 a_0^3(\pi R_y/T)^{3/2}$, 8 times smaller than $n^2(h^2/2\pi m_e T)^{3/2}$; the latter is used",
+    ),
+    references=(
+        "[Janev, Reiter and Samm, Jül-4105 (2003)](https://eirene.de/Documentation/report_4105.pdf), eq. (25)",
+        "[Vriens and Smeets, Phys. Rev. A 22, 940 (1980)](https://doi.org/10.1103/PhysRevA.22.940), eq. (8)",
+    ),
+    components=("plasmacoll.atomic_hydrogen.vriens_smeets_ionization_rate",),
+)
+def three_body_recombination_rate(
+    n: int, temperature: np.ndarray | float
+) -> np.ndarray:
+    """Return the rate coefficient of ``e + H+ + e -> H(n) + e`` in m^6/s.
+
+    The detailed balance of `vriens_smeets_ionization_rate` in a Maxwellian
+    of electrons (section 2.1.4 B): the recombination rate per volume is
+    ``K n_e^2 n_H+``. The electrons are captured mainly into high ``n``.
+
+    Args:
+        n: The level.
+        temperature: ``kT_e`` in eV, a number or an array; also an astropy
+            Quantity (in K or eV) or a string such as ``"3 eV"``.
+    """
+    _check_level(n)
+    t = np.asarray(to_array(temperature, "eV", "temperature"), dtype=float)
+    thermal = PLANCK**2 / (2.0 * math.pi * ELECTRON_MASS * t * ELEMENTARY_CHARGE)
+    return (
+        n**2
+        * thermal**1.5
+        * np.exp(ionization_energy(n) / t)
+        * vriens_smeets_ionization_rate(n, t)
+    )
