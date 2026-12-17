@@ -21,7 +21,7 @@ arXiv:1911.03319 (2019), eq. (5), and references therein (Kalache et al. 2004;
 Kimura and Kasugai 2010).
 
 It does **not** solve the vibrational kinetics (electron-impact excitation,
-V-V/V-T relaxation, wall association) self-consistently. Level-resolved DA
+V-V/V-T relaxation, wall de-excitation); `plasmacoll.vibrational_kinetics` does. Level-resolved DA
 cross sections are the fits of Janev, Reiter and Samm (2003) in
 `plasmacoll.janev` (`plasmacoll.janev.dissociative_attachment`), or
 other data through

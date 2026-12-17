@@ -49,8 +49,8 @@ attachment = plasmacoll.CrossSection.vibrational_mixture(
 ```
 
 A real population deviates from a single Boltzmann distribution at high $v$, so this
-underestimates the tail that drives attachment. It is a first approximation, not a solution of
-the vibrational kinetics. `estimate_electronegativity` turns the excited fraction into an
+underestimates the tail that drives attachment. It is a first approximation; the next section
+solves the vibrational kinetics. `estimate_electronegativity` turns the excited fraction into an
 order-of-magnitude $[\mathrm{H^-}]/[e]$ from the balance of attachment against detachment by H
 atoms (Kimura and Kasugai 2010, as given by Krištof et al. 2019).
 
@@ -58,6 +58,65 @@ The level-resolved attachment cross sections of Janev, Reiter and Samm are in
 `plasmacoll.janev` (next section); other data are read with `CrossSection.from_table`.
 [The negative-ion example](/plasmacoll/examples/05-hydrogen-negative-ions/) runs the pipeline with synthetic
 levels.
+
+## Vibrational kinetics
+
+`plasmacoll.vibrational_kinetics` solves the rate equations of the 15 levels of H₂(X):
+
+- electron impact (e-V) from rate coefficients: of a Maxwellian (`maxwellian_electron_rates`) with
+  their detailed-balance inverses, or of a `BoltzmannSolution` (`eedf_electron_rates`) with its
+  superelastic ones;
+- vibration-translation relaxation (V-T) on H₂ and on H, and vibration-vibration exchange (V-V),
+  with the inverses at the gas temperature;
+- de-excitation on the wall, with a probability per wall collision and the wall area per volume;
+- a removal frequency per level (dissociation, ionization) and a source per level.
+
+`steady_state` solves for the steady populations by Newton's method, and `evolve` integrates in
+time with backward Euler. The ladder is stiff: its rates span many orders, so give it
+logarithmically spaced times. Without losses and sources the total density is conserved, and
+`steady_state` needs it.
+
+The rates are inputs. `landau_teller_rates` and `ssh_rates` scale one measured rate, $k_{1\to0}$
+of V-T or $k_{10\to01}$ of V-V, to every level. They are scaling laws with a fitted
+anharmonicity, not data. The numbers below are illustrations.
+
+```python
+import numpy as np
+
+import plasmacoll
+from plasmacoll.vibrational_kinetics import (
+    VibrationalKinetics,
+    landau_teller_rates,
+    maxwellian_electron_rates,
+    ssh_rates,
+)
+
+gas, electron = 0.05, 1.5  # eV
+kinetics = VibrationalKinetics(gas)
+e = kinetics.energies
+excitation = {  # synthetic v -> v+1 cross sections (not data)
+    (v, v + 1): plasmacoll.CrossSection(
+        energy=[e[v + 1] - e[v], e[v + 1] - e[v] + 1.0, 100.0],
+        sigma=[0.0, 3e-21, 3e-21],
+        threshold=e[v + 1] - e[v],
+    )
+    for v in range(14)
+}
+kinetics.add_electron_impact(
+    maxwellian_electron_rates(excitation, electron), 1e16, electron
+)
+kinetics.add_vt(landau_teller_rates(1e-20, anharmonicity=0.2), 1e20)  # on H2
+kinetics.add_vt(landau_teller_rates(1e-18), 1e19)  # on H
+kinetics.add_vv(ssh_rates(1e-20, anharmonicity=0.3))
+kinetics.add_wall(0.1, area_per_volume=100.0)
+
+steady = kinetics.steady_state(total_density=1e20)
+history = kinetics.evolve(kinetics.boltzmann(gas, 1e20), np.geomspace(1e-9, 10.0, 100))
+print(steady / steady.sum())
+assert np.max(np.abs(history[-1] - steady)) < 1e-8 * steady.sum()
+```
+
+The steady populations can replace the prescribed ones in `CrossSection.vibrational_mixture`.
 
 ## Hydrogen cross sections
 
