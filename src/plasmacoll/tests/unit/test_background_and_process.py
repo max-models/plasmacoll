@@ -88,7 +88,7 @@ def test_process_name_and_energy_loss_defaults() -> None:
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"kind": "recombination"}, "Unknown process kind"),
+        ({"kind": "fusion"}, "Unknown process kind"),
         ({"kind": "elastic", "energy_frame": "ion"}, "energy_frame"),
         ({"kind": "elastic", "energy_sharing": "random"}, "energy_sharing"),
         ({"kind": "ionization"}, "needs product species"),

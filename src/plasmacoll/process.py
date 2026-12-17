@@ -39,6 +39,9 @@ PROCESS_KINDS = (
     "stripping",
     "beam_ionization",
     "superelastic",
+    "recombination",
+    "dissociative_recombination",
+    "three_body_recombination",
 )
 #: The product species each kind needs, by role.
 PRODUCT_ROLES: dict[str, tuple[str, ...]] = {
@@ -55,6 +58,9 @@ PRODUCT_ROLES: dict[str, tuple[str, ...]] = {
     "stripping": ("projectile",),
     "beam_ionization": ("ion",),
     "superelastic": (),
+    "recombination": (),
+    "dissociative_recombination": (),
+    "three_body_recombination": (),
 }
 #: The product species a kind may have. ``neutral`` is the fast neutral of a
 #: charge exchange and ``fragment`` the neutral fragment of a dissociation; both
@@ -69,6 +75,9 @@ OPTIONAL_PRODUCT_ROLES: dict[str, tuple[str, ...]] = {
     "dissociative_ionization": ("fragment",),
     "stripping": ("electron", "ion"),
     "beam_ionization": ("electron",),
+    "recombination": ("neutral",),
+    "dissociative_recombination": ("fragment", "partner_fragment"),
+    "three_body_recombination": ("neutral",),
 }
 #: The frames whose kinetic energy the cross section is looked up at.
 ENERGY_FRAMES = ("center_of_mass", "lab")
@@ -85,6 +94,15 @@ _NO_ENERGY_LOSS = (
     "dissociative_attachment",
     "stripping",
     "beam_ionization",
+    "recombination",
+    "dissociative_recombination",
+    "three_body_recombination",
+)
+#: The kinds in which an electron recombines with an ion of the background.
+_RECOMBINATION_KINDS = (
+    "recombination",
+    "dissociative_recombination",
+    "three_body_recombination",
 )
 _IONIZATION_KINDS = ("ionization", "dissociative_ionization")
 #: The kinds that remove one particle of the background per collision: the
@@ -128,6 +146,8 @@ SUPERELASTIC_FLOOR = 1e-3
     equations={
         "centre_of_mass": r"\mathbf V = \frac{m\mathbf v + M\mathbf w}{m + M}, \qquad \mathbf g = \mathbf v - \mathbf w, \qquad \mathbf v = \mathbf V + \frac{M}{m + M}\,\mathbf g, \qquad \mu = \frac{mM}{m + M}",
         "scattering": r"g'^2 = \max\Big(g^2 - \frac{2e\,\Delta E}{\mu},\ 0\Big), \qquad \mathbf v' = \mathbf V + \frac{M}{m + M}\,g'\,\hat{\boldsymbol\Omega}(\chi, \phi)",
+        "dissociative_recombination": r"\mathbf V_f = \frac{m\mathbf v + M\mathbf w}{m_1 + m_2}, \qquad E_f = \tfrac12 m v^2 + \tfrac12 M w^2 + E_\mathrm{rel} - \tfrac12 (m_1 + m_2) V_f^2 \ (= \tfrac12\mu g^2 + E_\mathrm{rel} \text{ for } m_1 + m_2 = m + M), \qquad \mathbf v_{1,2} = \mathbf V_f \pm \frac{m_{2,1}}{m_1 + m_2}\sqrt{\frac{2E_f (m_1 + m_2)}{m_1 m_2}}\,\hat{\boldsymbol\Omega}_\mathrm{iso}",
+        "three_body_recombination": r"\nu = n_b f_b(\mathbf x)\, n_3 f_3(\mathbf x)\, \sigma(E)\, g",
         "superelastic": r"\sigma_s(E) = \frac{g_l}{g_u}\,\frac{E + \Delta E}{E}\,\sigma_x(E + \Delta E), \qquad g'^2 = g^2 + \frac{2e\,\Delta E}{\mu}",
         "backscatter": r"\mathbf v' = \mathbf V - \frac{M}{m + M}\,\mathbf g \qquad (= \mathbf w \text{ for } m = M)",
         "electron_impact_ionization": r"E_r = \max\big(\tfrac12 m_e g^2 - e\,\Delta E,\ 0\big), \qquad \mathbf v_p = \mathbf w + \sqrt{\frac{2(1 - f)E_r}{m_e}}\,\hat{\boldsymbol\Omega}_p, \qquad \mathbf v_s = \mathbf w + \sqrt{\frac{2fE_r}{m_e}}\,\hat{\boldsymbol\Omega}_s",
@@ -142,6 +162,7 @@ SUPERELASTIC_FLOOR = 1e-3
         r"the kinematics `MonteCarloCollisions.collide` and `collide_now` apply, in the centre-of-mass frame of the marker ($m$, $\mathbf v$, weight $W$) and a neutral ($M$, $\mathbf w$) sampled from its background",
         r"$\hat{\mathbf g} = \mathbf g / g$ ($\hat{\mathbf z}$ where $g = 0$); $\hat{\boldsymbol\Omega}$ isotropic, or at the angle $\chi$ of the `scattering` model about $\hat{\mathbf g}$ with a uniform azimuth $\phi$; $R$ uniform in $[0, 1)$",
         r"elastic, excitation and dissociation conserve energy and momentum exactly; dissociation may create a `fragment` at $\mathbf w$",
+        r"recombination: the electron is removed, an optional `neutral` made at $\mathbf w$; dissociative recombination shares $\tfrac12\mu g^2$ + `energy_release` between two fragments back to back about the centre of mass of the electron and the ion, isotropic, keeping their momentum and energy; three-body recombination runs at $n_b f_b\,n_3 f_3\,\sigma g$ ($\sigma$ in m$^5$) and drops the third body's energy",
         r"superelastic: the inverse of an excitation with an `upper_state` (Klein and Rosseland), on that background; the relative energy grows by $\Delta E$; below $E_f$ = `SUPERELASTIC_FLOOR` $\Delta E$ the cross section is held at $\sigma_s(E_f)$, as $\sigma_s g \propto E^{-1/2}$ has no bound; for a Maxwellian at $T_e$ that lowers the rate by about $E_f/(2T_e)$",
         r"electron-impact ionization (the incident species is the product electron): exact in the neutral's frame, the ion recoil $O(m_e/M)$ dropped; ion and fragment start at $\mathbf w$",
         r"ion-impact ionization: energy and momentum up to the electron's momentum, $O(\sqrt{m_e/M})$; the ions keep $\hat{\mathbf g}$, the electron is isotropic, `scattering` is not used",
@@ -211,6 +232,13 @@ class CollisionProcess:
         statistical_weight_ratio: The ratio ``g_upper / g_lower`` of the
             statistical weights of the excited and the initial state, for
             ``upper_state``.
+        energy_release: For ``dissociative_recombination``, the energy in eV
+            the two fragments share on top of the relative energy (the
+            recombination energy less the dissociation energy), >= 0.
+        third_body: For ``three_body_recombination``, the background whose
+            local density multiplies the frequency, ``nu = n n_3 sigma g``,
+            with ``sigma`` then in m^5 (a rate coefficient ``K`` in m^6/s is
+            ``sigma = K / g``, see `CrossSection.maxwell_molecule`).
         boost: Forced collisions: the process is drawn ``boost`` (>= 1) times
             as often as its frequency says, its products carry the weight
             ``w / boost`` and the incident marker really collides in one event
@@ -232,6 +260,8 @@ class CollisionProcess:
     charge_change: int = 1
     upper_state: str | None = None
     statistical_weight_ratio: float = 1.0
+    energy_release: float = unit_field("eV", 0.0)
+    third_body: str | None = None
     boost: float = 1.0
 
     def __post_init__(self) -> None:
@@ -291,6 +321,14 @@ class CollisionProcess:
             raise ValueError(
                 "upper_state (superelastic collisions) needs an excitation"
             )
+        if not 0.0 <= self.energy_release < float("inf"):
+            raise ValueError("energy_release must be finite and >= 0")
+        if self.energy_release and self.kind != "dissociative_recombination":
+            raise ValueError("energy_release is only for dissociative_recombination")
+        if (self.third_body is None) == (self.kind == "three_body_recombination"):
+            raise ValueError(
+                "three_body_recombination needs a third_body, and only it takes one"
+            )
         if self.upper_state is not None and self.upper_state == self.background:
             raise ValueError(
                 f"the upper state of an excitation cannot be its own background "
@@ -307,6 +345,11 @@ class CollisionProcess:
         object.__setattr__(self, "products", dict(self.products))
         if not self.name:
             object.__setattr__(self, "name", f"{self.kind}:{self.background}")
+
+    @property
+    def is_recombination(self) -> bool:
+        """Return whether the incident electron recombines with a background ion."""
+        return self.kind in _RECOMBINATION_KINDS
 
     @property
     def is_ionization(self) -> bool:

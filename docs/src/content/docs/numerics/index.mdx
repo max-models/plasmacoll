@@ -85,9 +85,9 @@ $\int \varepsilon^{1/2} F_0\,d\varepsilon = 1$.
 
 ## Not in the model
 
-- In the Monte Carlo collisions: recombination and collisions between two tracked species
-  (except a tracked species as the target of a `DynamicProfile`, which the collisions do not
-  change). Coulomb collisions between plasma species are separate operators:
+- In the Monte Carlo collisions: collisions between two tracked species (except a tracked
+  species as the target of a `DynamicProfile`, which the collisions do not change; recombination
+  reports the ions it would remove). Coulomb collisions between plasma species are separate operators:
   [binary](/plasmacoll/numerics/coulomb/) and [Landau](/plasmacoll/numerics/landau/), and so
   are the collisions of neutral markers with each other ([DSMC](/plasmacoll/numerics/dsmc/)).
 - More than one collision per marker and step; products collide from the next step on.
