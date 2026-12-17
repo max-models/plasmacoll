@@ -151,7 +151,7 @@ def _fit_rules() -> dict:
         "fit": r"\sigma(E) = \frac{\sum_{i} a_i (\ln E)^i}{1 + \sum_{j \ge 1} b_j (\ln E)^j}\ a_0^2, \qquad a_0^2 = 2.80028\cdot10^{-17}\ \mathrm{cm}^2",
     },
     assumptions=(
-        r"$E$ the centre-of-mass energy in eV; recommended from 0.1 to 100 eV",
+        r"$E$ the centre-of-mass energy in eV; recommended from 0.1 to 100 eV, the end values beyond (the rationals turn negative outside)",
         r"the coefficients printed with the tables (pp. 78, 162); within 2 to 10 % of the tables, -42 % for H$^+$ + H$_2$ momentum transfer at 100 eV",
     ),
     references=(
@@ -166,10 +166,18 @@ def krstic_schultz_fit(target: str, kind: str, energy: Array | float) -> np.ndar
         target: ``"H"`` or ``"H2"``.
         kind: ``"elastic"``, ``"momentum_transfer"`` or (H only)
             ``"charge_exchange"``.
-        energy: The centre-of-mass energy in eV (positive).
+        energy: The centre-of-mass energy in eV (positive); beyond 0.1 to
+            100 eV the fit's end values hold (the fits turn negative outside).
+
+    Raises:
+        ValueError: If an energy is not positive.
     """
     a, b = KRSTIC_SCHULTZ_FITS[_key(target, kind)]
-    x = np.log(np.asarray(energy, dtype=float))
+    energy = np.asarray(energy, dtype=float)
+    if np.any(energy <= 0.0):
+        raise ValueError("energy must be > 0")
+    # the end values beyond the fitted range: the rationals turn negative outside it
+    x = np.log(np.clip(energy, KRSTIC_SCHULTZ_ENERGIES[0], KRSTIC_SCHULTZ_ENERGIES[-1]))
     numerator = np.zeros_like(x)
     for i, c in enumerate(a):
         numerator = numerator + c * x**i
@@ -211,7 +219,11 @@ def krstic_schultz_cross_section(
         raise ValueError("energy_frame must be 'center_of_mass' or 'lab'")
     log_e = np.log(KRSTIC_SCHULTZ_ENERGIES)
     log_sigma = np.log(KRSTIC_SCHULTZ_TABLES[key])
-    energy = np.geomspace(KRSTIC_SCHULTZ_ENERGIES[0], KRSTIC_SCHULTZ_ENERGIES[-1], num)
+    # the fine grid holds the tabulated energies, so the table passes through them
+    energy = np.union1d(
+        np.geomspace(KRSTIC_SCHULTZ_ENERGIES[0], KRSTIC_SCHULTZ_ENERGIES[-1], num),
+        KRSTIC_SCHULTZ_ENERGIES,
+    )
     sigma = BOHR_AREA * np.exp(np.interp(np.log(energy), log_e, log_sigma))
     scale = 1.0
     if energy_frame == "lab":

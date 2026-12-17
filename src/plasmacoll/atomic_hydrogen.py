@@ -644,6 +644,14 @@ def hydrogen_atom_processes(
     return processes
 
 
+def _temperature(temperature: np.ndarray | float) -> np.ndarray:
+    """The temperature in eV as an array, refusing ``T <= 0``."""
+    t = np.asarray(to_array(temperature, "eV", "temperature"), dtype=float)
+    if np.any(t <= 0.0):
+        raise ValueError("temperature must be > 0")
+    return t
+
+
 def _scaled_e1(x: np.ndarray) -> np.ndarray:
     """``exp(x) E_1(x)`` for ``x > 0``, to about 1e-12 relative.
 
@@ -727,8 +735,11 @@ def radiative_recombination_rate(
         level: ``"1s"``, ``"2s"``, ``"2p"`` or the principal quantum number.
         temperature: ``kT_e`` in eV, a number or an array; also an astropy
             Quantity (in K or eV) or a string such as ``"3 eV"``.
+
+    Raises:
+        ValueError: If a temperature is not positive, or the level is unknown.
     """
-    t = np.asarray(to_array(temperature, "eV", "temperature"), dtype=float)
+    t = _temperature(temperature)
     if level in (1, 2):
         names = ("1s",) if level == 1 else ("2s", "2p")
         return np.sum([radiative_recombination_rate(name, t) for name in names], axis=0)
@@ -749,7 +760,7 @@ def radiative_recombination_rate(
         "saha": r"K_{3b}(n) = n^2\Big(\frac{h^2}{2\pi m_e T}\Big)^{3/2} e^{I_n/T}\,K_\mathrm{ion}(n) \quad [\mathrm{m^6/s}], \qquad I_n = \frac{13.6}{n^2}\ \mathrm{eV}",
     },
     assumptions=(
-        r"detailed balance of the ionization in a Maxwellian of electrons at $T$ (eV), statistical weights $2n^2$, 2 and 1 of H($n$), the electron and H$^+$",
+        r"detailed balance of the ionization in a Maxwellian of electrons at $T$ (eV), statistical weights $2n^2$, 2 and 1 of H($n$), the electron and H$^+$; $e^{I_n/T}$ cancelled against the ionization rate's $e^{-I_n/T}$, so any $T > 0$",
         r"$K_\mathrm{ion}(n)$ of Vriens and Smeets (`vriens_smeets_ionization_rate`), about 20 % for $n \ge 3$",
         r"the report's eq. (25) prints the Saha factor as $n^2 a_0^3(\pi R_y/T)^{3/2}$, 8 times smaller than $n^2(h^2/2\pi m_e T)^{3/2}$; the latter is used",
     ),
@@ -772,13 +783,16 @@ def three_body_recombination_rate(
         n: The level.
         temperature: ``kT_e`` in eV, a number or an array; also an astropy
             Quantity (in K or eV) or a string such as ``"3 eV"``.
+
+    Raises:
+        ValueError: If a temperature is not positive.
     """
     _check_level(n)
-    t = np.asarray(to_array(temperature, "eV", "temperature"), dtype=float)
+    t = _temperature(temperature)
     thermal = PLANCK**2 / (2.0 * math.pi * ELECTRON_MASS * t * ELEMENTARY_CHARGE)
-    return (
-        n**2
-        * thermal**1.5
-        * np.exp(ionization_energy(n) / t)
-        * vriens_smeets_ionization_rate(n, t)
+    # exp(I_n / T) cancels the exp(-I_n / T) of the ionization rate: no overflow
+    eps = ionization_energy(n) / t
+    ionization_without_boltzmann = (
+        _CM3 * 9.56e-6 * t**-1.5 / (eps**2.33 + 4.38 * eps**1.72 + 1.32 * eps)
     )
+    return n**2 * thermal**1.5 * ionization_without_boltzmann

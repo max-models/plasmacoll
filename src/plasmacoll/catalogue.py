@@ -7,8 +7,12 @@ sources named in each entry, not evaluated data sets: use `plasmacoll.argon`,
 `plasmacoll.read_lxcat` and the other process sets for physical modelling. The
 entries of the hydrogen ions (H+ + H2 charge exchange, the dissociative
 recombination of H2+ and H3+) are the fits of `plasmacoll.janev` evaluated on
-their grids, with the equation in ``source``; the momentum transfer of H+ on H
-and H2 are the tables of `plasmacoll.krstic_schultz` (centre-of-mass energy).
+their grids, with the equation in ``source`` (also each level of the charge
+exchange and of the H2+ recombination, and the V-T excitation by H atoms); the
+elastic, momentum-transfer and spin-exchange cross sections of H+ on H and H2
+are the tables of `plasmacoll.krstic_schultz` (centre-of-mass energy). The
+Maxwellian rate coefficients of the H+ recombination
+(`plasmacoll.atomic_hydrogen`) have no cross section and so no entry.
 
 Example:
     >>> from plasmacoll.catalogue import get_collision_catalogue_entry
@@ -21,12 +25,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
+
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.janev import (
+    H2PLUS_DISSOCIATIVE_RECOMBINATION_LEVELS,
     JANEV_2003,
+    PROTON_H2_CHARGE_EXCHANGE_MAX_LEVEL,
     HydrogenFit,
     h2plus_dissociative_recombination_fit,
     h3plus_dissociative_recombination_fit,
+    hydrogen_atom_vibrational_excitation_fit,
     proton_h2_charge_exchange_fit,
 )
 from plasmacoll.krstic_schultz import (
@@ -131,6 +140,15 @@ def _from_fit(
     )
 
 
+#: Catalogue names of the Krstić-Schultz kinds; "spin_exchange" keeps the name of
+#: the representative ``Hp_H_charge_exchange`` free.
+_KS_NAMES = {
+    "elastic": "elastic",
+    "momentum_transfer": "momentum_transfer",
+    "charge_exchange": "spin_exchange",
+}
+
+
 _HYDROGEN_ION_ENTRIES = (
     _from_fit(
         proton_h2_charge_exchange_fit(0), "Hp_H2_charge_exchange", "H+", "H2",
@@ -152,24 +170,55 @@ _HYDROGEN_ION_ENTRIES = (
     ),
     *(
         CollisionCatalogueEntry(
-            key=f"Hp_{target}_momentum_transfer",
+            key=f"Hp_{target}_{_KS_NAMES[kind]}",
             incident_species="H+",
             background_species=target,
             category="ion-neutral",
-            process="momentum-transfer",
-            description=f"Momentum transfer of H+ on {target} (centre-of-mass energy).",
-            reference_cross_section=BOHR_AREA
-            * KRSTIC_SCHULTZ_TABLES[(target, "momentum_transfer")][3],
+            process=kind.replace("_", "-"),
+            description=f"{kind.replace('_', ' ').capitalize()} of H+ on {target} "
+            "(centre-of-mass energy).",
+            reference_cross_section=BOHR_AREA * KRSTIC_SCHULTZ_TABLES[(target, kind)][3],
             reference_energy=KRSTIC_SCHULTZ_ENERGIES[3],
-            source=f"{KRSTIC_SCHULTZ_1998}, {page}",
+            source=f"{KRSTIC_SCHULTZ_1998}, {'p. 78' if target == 'H' else 'p. 162'}",
             notes="The quantal calculation as tabulated.",
             energy_grid=KRSTIC_SCHULTZ_ENERGIES,
             cross_section_curve=tuple(
-                BOHR_AREA * value
-                for value in KRSTIC_SCHULTZ_TABLES[(target, "momentum_transfer")]
+                BOHR_AREA * value for value in KRSTIC_SCHULTZ_TABLES[(target, kind)]
             ),
         )
-        for target, page in (("H", "p. 78"), ("H2", "p. 162"))
+        for target, kind in KRSTIC_SCHULTZ_TABLES
+    ),
+    *(
+        _from_fit(
+            proton_h2_charge_exchange_fit(v), f"Hp_H2v{v}_charge_exchange", "H+",
+            f"H2(v={v})", "ion-neutral", "charge-exchange",
+            f"Charge exchange of H+ with H2(v={v}), forming H2+ (lab energy of H+).",
+            tuple(float(e) for e in np.geomspace(
+                1.2 * proton_h2_charge_exchange_fit(v).threshold or 0.1, 1.0e4, 7)),
+            100.0,
+        )
+        for v in range(PROTON_H2_CHARGE_EXCHANGE_MAX_LEVEL + 1)
+    ),
+    *(
+        _from_fit(
+            h2plus_dissociative_recombination_fit(v),
+            f"e_H2pv{v}_dissociative_recombination", "e-", f"H2+(v={v})",
+            "electron-ion", "dissociative-recombination",
+            f"Dissociative recombination of H2+(v={v}) into H(1s) + H(n >= 2).",
+            (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0), 1.0,
+        )
+        for v in range(len(H2PLUS_DISSOCIATIVE_RECOMBINATION_LEVELS))
+    ),
+    *(
+        _from_fit(
+            hydrogen_atom_vibrational_excitation_fit(v), f"H_H2_vibrational_{v}", "H",
+            "H2", "neutral-neutral", "vibrational-excitation",
+            f"Vibrational excitation H2(v=0) -> H2(v={v}) by H atoms (lab energy of H).",
+            tuple(float(e) for e in np.geomspace(
+                1.2 * hydrogen_atom_vibrational_excitation_fit(v).threshold, 1.0e3, 7)),
+            30.0,
+        )
+        for v in range(1, 6)
     ),
 )  # fmt: skip
 
