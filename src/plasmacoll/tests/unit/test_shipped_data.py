@@ -271,7 +271,7 @@ def test_krstic_schultz_tables_load_and_match_their_fits(key) -> None:
     energy = np.asarray(KRSTIC_SCHULTZ_ENERGIES)
     values = BOHR_AREA * np.asarray(KRSTIC_SCHULTZ_TABLES[key])
     # the table goes through the calculated points
-    assert np.allclose(table(energy), values, rtol=1e-9)
+    assert np.allclose(host(table(energy)), values, rtol=1e-9)
     # the published fits follow the tables (pp. 78, 162): within 10 % from 0.5 to
     # 50 eV, within 2.5 % for H+ + H momentum transfer and exchange from 0.5 to 50 eV
     inner = (energy > 0.4) & (energy < 60.0)
@@ -334,5 +334,9 @@ def test_momentum_transfer_catalogue_entries(target) -> None:
     energy, sigma = entry.curve_points()
     assert np.allclose(
         sigma,
-        krstic_schultz_cross_section(target, "momentum_transfer")(np.asarray(energy)),
+        host(
+            krstic_schultz_cross_section(target, "momentum_transfer")(
+                np.asarray(energy)
+            )
+        ),
     )

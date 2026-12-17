@@ -170,8 +170,12 @@ def krstic_schultz_fit(target: str, kind: str, energy: Array | float) -> np.ndar
     """
     a, b = KRSTIC_SCHULTZ_FITS[_key(target, kind)]
     x = np.log(np.asarray(energy, dtype=float))
-    numerator = sum(c * x**i for i, c in enumerate(a))
-    denominator = 1.0 + sum(c * x ** (j + 1) for j, c in enumerate(b))
+    numerator = np.zeros_like(x)
+    for i, c in enumerate(a):
+        numerator = numerator + c * x**i
+    denominator = np.ones_like(x)
+    for j, c in enumerate(b):
+        denominator = denominator + c * x ** (j + 1)
     return BOHR_AREA * numerator / denominator
 
 
