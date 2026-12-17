@@ -524,3 +524,51 @@ def test_every_shipped_table_has_a_catalogue_entry() -> None:
             entry.cross_section_curve,
             BOHR_AREA * np.asarray(KRSTIC_SCHULTZ_TABLES[(target, kind)]),
         )
+
+
+#: The tables of pp. 78 and 162 of Krstić and Schultz, typed again as printed.
+PRINTED_TABLES = {
+    (
+        "H",
+        "elastic",
+    ): "7.497140E+02 8.008751E+02 6.788025E+02 5.818901E+02 5.159863E+02 "
+    "4.494761E+02 3.913207E+02 3.521385E+02 3.017505E+02 2.613514E+02",
+    ("H", "momentum_transfer"): "3.984958E+02 3.877637E+02 3.598458E+02 3.189998E+02 "
+    "2.984566E+02 2.656117E+02 2.419587E+02 2.194783E+02 1.907449E+02 1.702493E+02",
+    ("H", "charge_exchange"): "1.997208E+02 2.026141E+02 1.720196E+02 1.621056E+02 "
+    "1.492323E+02 1.327140E+02 1.210393E+02 1.096942E+02 9.535670E+01 8.510442E+01",
+    ("H2", "elastic"): ".778452E+03 .675857E+03 .523936E+03 .420996E+03 .338864E+03 "
+    ".267759E+03 .221530E+03 .178201E+03 .144591E+03 .132202E+03",
+    ("H2", "momentum_transfer"): ".192634E+03 .147005E+03 .112769E+03 .820252E+02 "
+    ".503173E+02 .104435E+02 .247040E+01 .803974E+00 .115788E+00 .323259E-01",
+}
+#: The fit coefficients a_i | b_j of pp. 78 and 162, typed again as printed.
+PRINTED_FITS = {
+    ("H", "elastic"): (".591039E+03 -.877354E+02 .256830E+01", ""),
+    ("H", "momentum_transfer"): (".324832E+03 -.392017E+02 .124924E+01", ""),
+    ("H", "charge_exchange"): (".160892E+03 -.156336E+02", ".108112E-01"),
+    ("H2", "elastic"): (
+        ".416955E+03 .132513E+03 -.178991E+02",
+        ".598580E+00 .755960E-01",
+    ),
+    ("H2", "momentum_transfer"): (
+        ".841830E+02 -.396599E+02 .794799E+01 -.690359E+00",
+        ".324975E-03 .175412E+00 .203844E+00 .129582E+00 .293031E-01",
+    ),
+}
+
+
+@pytest.mark.parametrize("key", sorted(PRINTED_TABLES), ids=str)
+def test_krstic_schultz_numbers_are_the_printed_ones(key) -> None:
+    printed = [float(value) for value in PRINTED_TABLES[key].split()]
+    assert_close(
+        host(krstic_schultz_cross_section(*key)(np.asarray(KRSTIC_SCHULTZ_ENERGIES))),
+        BOHR_AREA * np.asarray(printed),
+    )
+    a, b = ([float(value) for value in part.split()] for part in PRINTED_FITS[key])
+    for energy in (0.1, 1.0, 10.0, 100.0):
+        x = math.log(energy)
+        expected = sum(c * x**i for i, c in enumerate(a)) / (
+            1.0 + sum(c * x ** (j + 1) for j, c in enumerate(b))
+        )
+        assert float(krstic_schultz_fit(*key, energy)) == near(expected * 2.80028e-21)
