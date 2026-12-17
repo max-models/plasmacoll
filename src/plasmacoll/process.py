@@ -21,6 +21,7 @@ __all__ = [
     "SCATTERING_MODELS",
     "SUPERELASTIC_FLOOR",
     "CollisionProcess",
+    "detailed_balance",
 ]
 
 #: The collision kinds `plasmacoll.mcc.MonteCarloCollisions` implements.
@@ -97,6 +98,25 @@ _CONSUMING_KINDS = (
     "dissociative_attachment",
     "dissociation",
 )
+
+
+def detailed_balance(
+    forward: np.ndarray, energy: np.ndarray, gain: float, weight_ratio: float
+) -> np.ndarray:
+    """Return the cross section of the inverse of an excitation (Klein and Rosseland).
+
+    ``sigma_s(E) = (g_l / g_u) (E + dE) / E sigma_x(E + dE)``.
+
+    Args:
+        forward: The excitation's cross section in m^2 at ``energy + gain``.
+        energy: The energies ``E`` > 0 in eV of the inverse.
+        gain: The excitation energy ``dE`` in eV.
+        weight_ratio: ``g_u / g_l``, the ratio of the statistical weights.
+
+    Returns:
+        The inverse's cross section in m^2 at ``energy``.
+    """
+    return (1.0 + gain / energy) * forward / weight_ratio
 
 
 #: The default lower end, as a fraction of the energy gain, of the table of a
@@ -271,6 +291,11 @@ class CollisionProcess:
             raise ValueError(
                 "upper_state (superelastic collisions) needs an excitation"
             )
+        if self.upper_state is not None and self.upper_state == self.background:
+            raise ValueError(
+                f"the upper state of an excitation cannot be its own background "
+                f"{self.background!r}"
+            )
         if not 0.0 < self.statistical_weight_ratio < float("inf"):
             raise ValueError("statistical_weight_ratio must be finite and > 0")
         if not self.boost >= 1.0:
@@ -350,7 +375,7 @@ class CollisionProcess:
         forward = np.asarray(
             xp.to_numpy(self.cross_section(xp.asarray(energy + gain))), dtype=float
         )
-        sigma = (1.0 + gain / energy) * forward / self.statistical_weight_ratio
+        sigma = detailed_balance(forward, energy, gain, self.statistical_weight_ratio)
         return CollisionProcess(
             kind="superelastic",
             background=self.upper_state,

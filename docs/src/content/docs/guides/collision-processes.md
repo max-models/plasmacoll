@@ -116,22 +116,44 @@ for a Maxwellian of temperature $T$ that lowers the rate by about
 `superelastic_floor` $\Delta E / 2T$.
 
 ```python
-from plasmacoll import CollisionProcess, MonteCarloCollisions, NeutralBackground
+import numpy as np
 
+from plasmacoll import (
+    CollisionProcess,
+    CrossSection,
+    MonteCarloCollisions,
+    NeutralBackground,
+    ParticleArrays,
+)
+from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS
+
+m_ar = 39.948 * ATOMIC_MASS
+# a synthetic 4s excitation (not data): 11.55 eV threshold, 1e-21 m^2 above 13 eV
+sigma_4s = CrossSection(
+    energy=[11.55, 13.0, 100.0], sigma=[0.0, 1e-21, 1e-21], threshold=11.55
+)
 excitation = CollisionProcess(
     "excitation", "Ar", sigma_4s, upper_state="Ar*", statistical_weight_ratio=5.0
 )
+elastic = CollisionProcess("elastic", "Ar", CrossSection.constant(1e-19))
 collisions = MonteCarloCollisions(
-    {"e": m_e},
+    {"e": ELECTRON_MASS},
     [
         NeutralBackground("Ar", 3e20, 0.026, m_ar),
-        NeutralBackground("Ar*", 1e17, 0.026, m_ar),
+        NeutralBackground("Ar*", 1e19, 0.026, m_ar),
     ],
-    {"e": [elastic, excitation, ionization]},
+    {"e": [elastic, excitation]},
+    seed=0,
 )
-result = collisions.collide("e", positions, velocities, weights, dt)
-result.excited["Ar*"]  # where excited atoms were made: positions, velocities, weights
-result.deexcited["Ar*"]  # where the superelastic collisions took them back
+electrons = ParticleArrays.maxwellian(100_000, ELECTRON_MASS, 3.0, seed=1)
+result = collisions.collide(
+    "e", electrons.positions, electrons.velocities, electrons.weights, 1e-9
+)
+print(result.diagnostics.counts)
+excited = result.excited[
+    "Ar*"
+]  # where excited atoms were made: positions, velocities, weights
+deexcited = result.deexcited["Ar*"]  # where the superelastic collisions took them back
 ```
 
 With the upper density of a Boltzmann distribution at the electron temperature, the electrons
