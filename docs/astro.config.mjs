@@ -40,6 +40,7 @@ export default defineDocs({
 			'plasmacoll.coulomb': 'Binary Coulomb collisions',
 			'plasmacoll.landau': 'Landau collisions',
 			'plasmacoll.dsmc': 'DSMC collisions',
+			'plasmacoll.reactions': 'Reactions between markers',
 		},
 	},
 	nav: [

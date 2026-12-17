@@ -111,6 +111,7 @@ from plasmacoll.metals import (
 from plasmacoll.population import merge_markers, split_markers
 from plasmacoll.process import CollisionProcess
 from plasmacoll.rates import RateTable, eedf_rate_coefficient, rate_coefficient
+from plasmacoll.reactions import Reaction, ReactionResult, react
 from plasmacoll.reactor import ReactorHistory, ReactorState, ZeroDReactor
 from plasmacoll.secondaries import RUDD_H2, RuddIonization, RuddShell
 from plasmacoll.species import Species, species
@@ -178,6 +179,8 @@ __all__ = [
     "ParticleArrays",
     "Profile",
     "RateTable",
+    "Reaction",
+    "ReactionResult",
     "ReactorHistory",
     "ReactorState",
     "RuddIonization",
@@ -221,6 +224,7 @@ __all__ = [
     "proton_hydrogen_charge_exchange_table",
     "proton_hydrogen_processes",
     "rate_coefficient",
+    "react",
     "read_lxcat",
     "relaxation_rate",
     "scattering_cosine",

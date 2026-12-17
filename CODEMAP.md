@@ -24,6 +24,7 @@ src/plasmacoll/
   boltzmann.py           solve_eedf, swarm_table (two-term Boltzmann, Hagelaar-Pitchford)
   coulomb.py             CellMarkers, collide_intra, collide_inter, coulomb_logarithm
   dsmc.py                DSMC (NTC, VHS/VSS) of neutral markers per cell; Molecule, ARGON
+  reactions.py           Reaction, react: NTC reactions between two marker species per cell
   units.py               astropy Quantities/strings in, plain SI/eV floats out
   constants.py           CODATA 2018 constants, kelvin_to_ev, ev_to_kelvin
   species.py             species("Ar+"): Species (symbol, mass, charge), PlasmaPy's names and masses
@@ -64,7 +65,7 @@ src/plasmacoll/
     dsmc_collide_inter/    DSMC pairs between species:   _pyccel.py, _numpy.py, _cuda.cu
     dsmc_pair.cuh          VSS pair scattering shared by the two DSMC CUDA kernels
   tests/unit/            pytest suite (test_<module>.py), data/lokib_reference.json
-tutorials/               01_getting_started ... 18_dsmc_collisions (.ipynb)
+tutorials/               01_getting_started ... 19_marker_reactions (.ipynb)
 docs/                    Astro/Starlight site: guides, numerics (method cards), examples
 docs/src/components/plasmacoll_demo.py   the in-browser (Pyodide) live demo
 rules/                   GitHub branch rulesets (JSON)
