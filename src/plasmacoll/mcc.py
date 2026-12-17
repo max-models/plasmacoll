@@ -109,7 +109,7 @@ from plasmacoll.background import NeutralBackground, is_dynamic
 from plasmacoll.constants import ELEMENTARY_CHARGE
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.markers import MarkerSet
-from plasmacoll.process import CollisionProcess
+from plasmacoll.process import SUPERELASTIC_FLOOR, CollisionProcess
 from plasmacoll.units import to_unit
 
 __all__ = [
@@ -226,6 +226,12 @@ class MCCResult:
             depleting gas model subtracts from its density.
         scores: The score changes of the markers, when the operator watches
             processes (``scores`` of `MonteCarloCollisions`), else None.
+        excited: The excitations of processes with an ``upper_state``, per
+            upper state: one batch per process with the positions of the
+            events, the velocities of the sampled neutrals and the weights
+            (excited particles made). What an excited-state density gains.
+        deexcited: The superelastic collisions, per upper state, as
+            ``excited``: what the excited-state density loses.
     """
 
     velocities: Array
@@ -234,6 +240,8 @@ class MCCResult:
     diagnostics: MCCDiagnostics
     consumed: dict[str, list[NewMarkers]] = field(default_factory=dict)
     scores: ScoreEvents | None = None
+    excited: dict[str, list[NewMarkers]] = field(default_factory=dict)
+    deexcited: dict[str, list[NewMarkers]] = field(default_factory=dict)
 
 
 def make_rng(seed: int | None = None, rank: int = 0) -> Any:
@@ -508,10 +516,36 @@ class MonteCarloCollisions:
             frequency reaches the bound never draws one, and its score is then
             biased. With the factor 2 at least every second candidate of any
             marker is a null collision.
+        superelastic_floor: The lower end, as a fraction of the energy gain,
+            of the cross-section table of each superelastic process (see
+            `plasmacoll.process.CollisionProcess.superelastic`).
+
+    An excitation with an ``upper_state`` (a background of the operator: the
+    excited particles) brings its inverse, a ``superelastic`` process on that
+    background named ``"<name> (superelastic)"``, whose cross section follows
+    by detailed balance; both report their events per state
+    (`MCCResult.excited`, `MCCResult.deexcited`).
 
     Raises:
         KeyError: If a species, background or product has no definition.
     """
+
+    def _with_superelastic(
+        self, processes: Sequence[CollisionProcess], floor: float
+    ) -> tuple[CollisionProcess, ...]:
+        """Return ``processes`` with the inverse of every excitation with an upper state."""
+        inverses = []
+        for process in processes:
+            if process.upper_state is None:
+                continue
+            if process.upper_state not in self._backgrounds:
+                raise ValueError(
+                    f"Process {process.name!r} names the upper state "
+                    f"{process.upper_state!r}, which is not a background; "
+                    f"backgrounds: {sorted(self._backgrounds)}"
+                )
+            inverses.append(process.superelastic(floor))
+        return (*processes, *inverses)
 
     def _is_dynamic(self, background: str) -> bool:
         return is_dynamic(self._backgrounds[background].profile)
@@ -641,13 +675,19 @@ class MonteCarloCollisions:
         sampling: str = "random",
         scores: Sequence[str] = (),
         score_headroom: float = 2.0,
+        superelastic_floor: float = SUPERELASTIC_FLOOR,
     ) -> None:
         """Check the definitions and tabulate the collision-frequency bounds."""
         self._masses = to_unit(dict(species_masses), "kg", "species_masses")
         self._backgrounds = {bg.name: bg for bg in backgrounds}
-        self._processes = {name: tuple(procs) for name, procs in processes.items()}
         if len(self._backgrounds) != len(backgrounds):
             raise ValueError("background names must be unique")
+        self._processes = {
+            name: self._with_superelastic(procs, superelastic_floor)
+            for name, procs in processes.items()
+        }
+        self._excited: dict[str, list[NewMarkers]] = {}
+        self._deexcited: dict[str, list[NewMarkers]] = {}
         for name, mass in self._masses.items():
             if mass <= 0.0:
                 raise ValueError(f"Mass of species {name!r} must be > 0")
@@ -658,11 +698,6 @@ class MonteCarloCollisions:
             if len(set(names)) != len(names):
                 raise ValueError(f"Process names of {species!r} are not unique")
             for process in procs:
-                if process.upper_state is not None:
-                    raise ValueError(
-                        f"Process {process.name!r} has an upper_state: superelastic "
-                        "collisions are only in plasmacoll.boltzmann.solve_eedf"
-                    )
                 if process.background not in self._backgrounds:
                     raise KeyError(
                         f"Process {process.name!r} uses unknown background "
@@ -961,6 +996,19 @@ class MonteCarloCollisions:
                     event_weights(),
                 )
             )
+        transitions: tuple[str, dict[str, list[NewMarkers]]] | None = None
+        if process.upper_state is not None:
+            transitions = (process.upper_state, self._excited)
+        elif process.kind == "superelastic":
+            transitions = (process.background, self._deexcited)
+        if transitions is not None:
+            transitions[1].setdefault(transitions[0], []).append(
+                NewMarkers(
+                    xp.array(positions[marker_indices], copy=True),
+                    xp.array(neutral_velocities, copy=True),
+                    event_weights(),
+                )
+            )
         mass = self._masses[species]
         neutral_mass = self._backgrounds[process.background].mass
         total_mass = mass + neutral_mass
@@ -997,7 +1045,7 @@ class MonteCarloCollisions:
             phi = 2.0 * xp.pi * self._rng.random(num)
             return _rotate(incident_direction, cos_chi, phi)
 
-        if kind in ("elastic", "excitation", "dissociation"):
+        if kind in ("elastic", "excitation", "dissociation", "superelastic"):
             lookup_energy = (
                 0.5 * self._energy_mass(species, process) * speed**2 / ELEMENTARY_CHARGE
             )
@@ -1642,6 +1690,7 @@ class MonteCarloCollisions:
         created: dict[str, list[NewMarkers]] = {}
         consumed: dict[str, list[NewMarkers]] = {}
         diagnostics = MCCDiagnostics()
+        self._excited, self._deexcited = {}, {}
         processes = self._processes.get(species, ())
         if num_markers == 0 or dt <= 0.0 or not processes:
             return MCCResult(velocities, removed, created, diagnostics)
@@ -1737,7 +1786,16 @@ class MonteCarloCollisions:
             - before
             + self._products_energy(created)
         )
-        return MCCResult(velocities, removed, created, diagnostics, consumed, scores)
+        return MCCResult(
+            velocities,
+            removed,
+            created,
+            diagnostics,
+            consumed,
+            scores,
+            excited=self._excited,
+            deexcited=self._deexcited,
+        )
 
     def kernel_plan(self, species: str) -> _KernelPlan | None:
         """Return the arrays of the compiled collision step of ``species``, or None.
@@ -1764,6 +1822,8 @@ class MonteCarloCollisions:
         consumed: dict[str, list[NewMarkers]] | None = None,
         untracked: dict[str, list[NewMarkers]] | None = None,
         scores: ScoreRecord | None = None,
+        excited: dict[str, list[NewMarkers]] | None = None,
+        deexcited: dict[str, list[NewMarkers]] | None = None,
     ) -> dict[str, MCCDiagnostics]:
         """Collide every species in ``species`` for one time step ``dt`` (s), in place.
 
@@ -1793,6 +1853,10 @@ class MonteCarloCollisions:
                 markers in the order they were added (`ScoreRecord`); the
                 rows are those of the marker sets before the products were
                 added.
+            excited: If given, the excitations of every upper state are
+                appended to it (see `MCCResult.excited`).
+            deexcited: If given, the superelastic collisions of every upper
+                state are appended to it (see `MCCResult.deexcited`).
 
         Returns:
             The collision counters of every species that collided.
@@ -1829,9 +1893,14 @@ class MonteCarloCollisions:
                 )
             if scores is not None and result.scores is not None:
                 scores.events[name] = result.scores
-            if consumed is not None:
-                for background, batches in result.consumed.items():
-                    consumed.setdefault(background, []).extend(batches)
+            for into, events in (
+                (consumed, result.consumed),
+                (excited, result.excited),
+                (deexcited, result.deexcited),
+            ):
+                if into is not None:
+                    for key, batches in events.items():
+                        into.setdefault(key, []).extend(batches)
             diagnostics[name] = result.diagnostics
 
         for product, batches in pending.items():
@@ -1920,6 +1989,7 @@ class MonteCarloCollisions:
         created: dict[str, list[NewMarkers]] = {}
         consumed: dict[str, list[NewMarkers]] = {}
         diagnostics = MCCDiagnostics()
+        self._excited, self._deexcited = {}, {}
         candidates = (
             xp.arange(num_markers)
             if indices is None
@@ -1956,7 +2026,15 @@ class MonteCarloCollisions:
             diagnostics,
             consumed,
         )
-        return MCCResult(velocities, removed, created, diagnostics, consumed)
+        return MCCResult(
+            velocities,
+            removed,
+            created,
+            diagnostics,
+            consumed,
+            excited=self._excited,
+            deexcited=self._deexcited,
+        )
 
     @property
     def processes(self) -> dict[str, tuple[CollisionProcess, ...]]:
@@ -2023,6 +2101,9 @@ class _KernelPlan:
         if not processes:
             return None
         if any(p.boost != 1.0 or p.name in collisions._score_names for p in processes):
+            return None
+        if any(p.upper_state is not None for p in processes):
+            # the excitations of a state are reported per event
             return None
         backgrounds = list(dict.fromkeys(p.background for p in processes))
         ion_species = set()

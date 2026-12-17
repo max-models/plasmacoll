@@ -66,7 +66,7 @@ from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll._types import Array
 from plasmacoll.background import NeutralBackground
 from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, TOWNSEND
-from plasmacoll.process import CollisionProcess
+from plasmacoll.process import CollisionProcess, detailed_balance
 from plasmacoll.rates import RateTable
 from plasmacoll.units import to_array, to_unit
 
@@ -348,8 +348,9 @@ def _sigma(process: CollisionProcess, energy: np.ndarray) -> np.ndarray:
 def _sigma_superelastic(process: CollisionProcess, energy: np.ndarray) -> np.ndarray:
     """Return the superelastic cross section of ``process`` in m^2 at ``energy`` > 0."""
     gain = process.loss
-    forward = _sigma(process, energy + gain)
-    return (1.0 + gain / energy) * forward / process.statistical_weight_ratio
+    return detailed_balance(
+        _sigma(process, energy + gain), energy, gain, process.statistical_weight_ratio
+    )
 
 
 def _sharing_kernel(
