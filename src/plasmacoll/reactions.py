@@ -216,6 +216,27 @@ class ReactionResult:
         return int(np.sum(xp.to_numpy(self.counts)))
 
 
+@dataclass
+class _Side:
+    """The host copy of one species' markers: velocities, weights, cells and mass."""
+
+    v: np.ndarray
+    w: np.ndarray
+    keys: np.ndarray
+    start: np.ndarray
+    mass: float
+
+    @staticmethod
+    def of(cells: CellMarkers) -> _Side:
+        return _Side(
+            v=np.array(xp.to_numpy(cells.velocities), dtype=float),
+            w=np.array(xp.to_numpy(cells.weights), dtype=float),
+            keys=np.asarray(xp.to_numpy(cells.keys), dtype=np.int64),
+            start=np.asarray(xp.to_numpy(cells.cell_start), dtype=np.int64),
+            mass=float(cells.mass),
+        )
+
+
 def _energy_mass(reaction: Reaction, mass_a: float, reduced: float) -> float:
     return mass_a if reaction.energy_frame == "lab" else reduced
 
@@ -284,8 +305,8 @@ def _uniform(rng: Any, num: int) -> np.ndarray:
 
 
 def _candidates(
-    a: dict[str, Any],
-    b: dict[str, Any],
+    a: _Side,
+    b: _Side,
     same: bool,
     expected: np.ndarray,
     rng: Any,
@@ -296,20 +317,20 @@ def _candidates(
     cells = np.repeat(np.arange(count.size), count)
     if cells.size == 0:
         return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
-    num_a = a["start"][1:] - a["start"][:-1]
-    num_b = b["start"][1:] - b["start"][:-1]
-    first = a["start"][cells] + np.floor(
-        _uniform(rng, cells.size) * num_a[cells]
-    ).astype(np.int64)
+    num_a = a.start[1:] - a.start[:-1]
+    num_b = b.start[1:] - b.start[:-1]
+    first = a.start[cells] + np.floor(_uniform(rng, cells.size) * num_a[cells]).astype(
+        np.int64
+    )
     if same:
         # the second marker among the other N - 1 of the cell
         offset = np.floor(_uniform(rng, cells.size) * (num_a[cells] - 1)).astype(
             np.int64
         )
-        second = a["start"][cells] + offset
+        second = a.start[cells] + offset
         second = np.where(second >= first, second + 1, second)
     else:
-        second = b["start"][cells] + np.floor(
+        second = b.start[cells] + np.floor(
             _uniform(rng, cells.size) * num_b[cells]
         ).astype(np.int64)
     return first, second
@@ -321,7 +342,7 @@ def _rounds(first: np.ndarray, second: np.ndarray, same: bool) -> list[np.ndarra
     Every marker takes its events in their order: an event goes into the round after
     the last one that holds either of its markers.
     """
-    offset = 0 if same else int(first.max(initial=-1)) + 1
+    offset = 0 if same or first.size == 0 else int(np.max(first)) + 1
     last: dict[int, int] = {}
     rounds = np.empty(first.size, dtype=np.int64)
     for k, (i, j) in enumerate(
@@ -330,7 +351,8 @@ def _rounds(first: np.ndarray, second: np.ndarray, same: bool) -> list[np.ndarra
         r = max(last.get(i, -1), last.get(j, -1)) + 1
         rounds[k] = last[i] = last[j] = r
     order = np.argsort(rounds, kind="stable")
-    bounds = np.searchsorted(rounds[order], np.arange(int(rounds.max(initial=-1)) + 2))
+    top = int(np.max(rounds)) if rounds.size else -1
+    bounds = np.searchsorted(rounds[order], np.arange(top + 2))
     return [order[bounds[r] : bounds[r + 1]] for r in range(bounds.size - 1)]
 
 
@@ -340,8 +362,8 @@ def _kinetic(mass: float, weights: np.ndarray, velocities: np.ndarray) -> float:
 
 def _apply(
     reaction: Reaction,
-    ha: dict[str, Any],
-    hb: dict[str, Any],
+    ha: _Side,
+    hb: _Side,
     i: np.ndarray,
     j: np.ndarray,
     weight: np.ndarray,
@@ -353,9 +375,9 @@ def _apply(
 ) -> None:
     """Apply one round of events (no marker twice) to the host arrays."""
     name_a, name_b = reaction.species
-    mass_a, mass_b = ha["mass"], hb["mass"]
+    mass_a, mass_b = ha.mass, hb.mass
     total = mass_a + mass_b
-    va, vb = ha["v"][:, i].copy(), hb["v"][:, j].copy()
+    va, vb = ha.v[:, i].copy(), hb.v[:, j].copy()
     centre = (mass_a * va + mass_b * vb) / total
     g = va - vb
     speed = np.sqrt(np.sum(g**2, axis=0))
@@ -367,13 +389,13 @@ def _apply(
             NewMarkers(positions.copy(), velocities.T.copy(), weight.copy())
         )
 
-    def change(side: dict[str, Any], rows: np.ndarray, name: str, pos, new) -> None:
+    def change(side: _Side, rows: np.ndarray, name: str, pos, new) -> None:
         """Give the weight ``w`` of the markers ``rows`` the velocities ``new``."""
-        whole = side["w"][rows] <= weight
-        side["v"][:, rows[whole]] = new[:, whole]
+        whole = side.w[rows] <= weight
+        side.v[:, rows[whole]] = new[:, whole]
         split = ~whole
         if np.any(split):
-            side["w"][rows[split]] -= weight[split]
+            side.w[rows[split]] -= weight[split]
             created.setdefault(name, []).append(
                 NewMarkers(
                     pos[rows[split]].copy(),
@@ -382,10 +404,8 @@ def _apply(
                 )
             )
 
-    def take(side: dict[str, Any], rows: np.ndarray) -> None:
-        side["w"][rows] = np.where(
-            side["w"][rows] <= weight, 0.0, side["w"][rows] - weight
-        )
+    def take(side: _Side, rows: np.ndarray) -> None:
+        side.w[rows] = np.where(side.w[rows] <= weight, 0.0, side.w[rows] - weight)
 
     kind = reaction.kind
     if kind in ("elastic", "charge_transfer"):
@@ -534,50 +554,31 @@ def react(
     rng = _rng(rng)
     num_cells = a.num_cells
     name_a, name_b = reaction.species
-    host = {
-        "a": {
-            "v": np.array(xp.to_numpy(a.velocities), dtype=float),
-            "w": np.array(xp.to_numpy(a.weights), dtype=float),
-            "keys": np.asarray(xp.to_numpy(a.keys), dtype=np.int64),
-            "start": np.asarray(xp.to_numpy(a.cell_start), dtype=np.int64),
-            "mass": float(a.mass),
-        },
-    }
-    host["b"] = (
-        host["a"]
-        if same
-        else {
-            "v": np.array(xp.to_numpy(b.velocities), dtype=float),
-            "w": np.array(xp.to_numpy(b.weights), dtype=float),
-            "keys": np.asarray(xp.to_numpy(b.keys), dtype=np.int64),
-            "start": np.asarray(xp.to_numpy(b.cell_start), dtype=np.int64),
-            "mass": float(b.mass),
-        }
-    )
-    ha, hb = host["a"], host["b"]
+    ha = _Side.of(a)
+    hb = ha if same else _Side.of(b)
     if positions is None:
-        pos_a, pos_b = np.zeros((ha["w"].size, 1)), np.zeros((hb["w"].size, 1))
+        pos_a, pos_b = np.zeros((ha.w.size, 1)), np.zeros((hb.w.size, 1))
     else:
         pos_a, pos_b = (np.asarray(xp.to_numpy(p), dtype=float) for p in positions)
-    mass_a, mass_b = ha["mass"], hb["mass"]
+    mass_a, mass_b = ha.mass, hb.mass
     reduced = mass_a * mass_b / (mass_a + mass_b)
     energy_mass = _energy_mass(reaction, mass_a, reduced)
     result = ReactionResult(counts=xp.zeros(num_cells, dtype=xp.int64))
 
-    num_a = ha["start"][1:] - ha["start"][:-1]
-    num_b = hb["start"][1:] - hb["start"][:-1]
+    num_a = ha.start[1:] - ha.start[:-1]
+    num_b = hb.start[1:] - hb.start[:-1]
     pairs = num_a * (num_a - 1) / 2.0 if same else num_a * num_b.astype(float)
-    if ha["w"].size == 0 or hb["w"].size == 0 or not np.any(pairs > 0):
+    if ha.w.size == 0 or hb.w.size == 0 or not np.any(pairs > 0):
         return result
-    spread_a, mean_a = _spread(ha["v"], ha["keys"], num_cells)
-    spread_b, mean_b = _spread(hb["v"], hb["keys"], num_cells)
+    spread_a, mean_a = _spread(ha.v, ha.keys, num_cells)
+    spread_b, mean_b = _spread(hb.v, hb.keys, num_cells)
     limit = spread_a + spread_b + np.sqrt(np.sum((mean_a - mean_b) ** 2, axis=0))
     sigma_g_max = _bound(
         reaction, _bound_table(reaction, energy_mass), limit, energy_mass
     )
     weight_max = np.zeros(num_cells)
-    np.maximum.at(weight_max, ha["keys"], ha["w"])
-    np.maximum.at(weight_max, hb["keys"], hb["w"])
+    np.maximum.at(weight_max, ha.keys, ha.w)
+    np.maximum.at(weight_max, hb.keys, hb.w)
     scale = np.asarray(
         xp.to_numpy(
             xp.asarray(dt / xp.asarray(cell_volume, dtype=float) * _rank_scale(a, b))
@@ -594,8 +595,8 @@ def react(
         return result
 
     uniforms = _uniform(rng, first.size)
-    before = _kinetic(mass_a, ha["w"], ha["v"]) + (
-        0.0 if same else _kinetic(mass_b, hb["w"], hb["v"])
+    before = _kinetic(mass_a, ha.w, ha.v) + (
+        0.0 if same else _kinetic(mass_b, hb.w, hb.v)
     )
     counts = np.zeros(num_cells, dtype=np.int64)
     created: dict[str, list[NewMarkers]] = {}
@@ -603,35 +604,34 @@ def react(
     # earlier rounds left
     for candidates in _rounds(first, second, same):
         i, j = first[candidates], second[candidates]
-        relative = ha["v"][:, i] - hb["v"][:, j]
+        relative = ha.v[:, i] - hb.v[:, j]
         speed = np.sqrt(np.sum(relative**2, axis=0))
-        cell = ha["keys"][i]
+        cell = ha.keys[i]
         sigma_g = _sigma_g(reaction, speed, energy_mass)
         ratio = np.where(sigma_g_max[cell] > 0.0, sigma_g / sigma_g_max[cell], 0.0)
         result.bound_violations += int(np.count_nonzero(ratio > 1.0 + 1e-9))
-        heavier = np.maximum(ha["w"][i], hb["w"][j])
-        weight = np.minimum(ha["w"][i], hb["w"][j])
+        heavier = np.maximum(ha.w[i], hb.w[j])
+        weight = np.minimum(ha.w[i], hb.w[j])
         accept = (uniforms[candidates] * weight_max[cell] < ratio * heavier) & (
             weight > 0.0
         )
         i, j, weight = i[accept], j[accept], weight[accept]
         if i.size == 0:
             continue
-        np.add.at(counts, ha["keys"][i], 1)
+        np.add.at(counts, ha.keys[i], 1)
         _apply(reaction, ha, hb, i, j, weight, pos_a, pos_b, masses, created, rng)
 
-    after = _kinetic(mass_a, ha["w"], ha["v"]) + (
-        0.0 if same else _kinetic(mass_b, hb["w"], hb["v"])
+    after = _kinetic(mass_a, ha.w, ha.v) + (
+        0.0 if same else _kinetic(mass_b, hb.w, hb.v)
     )
     for species, batches in created.items():
         mass = masses.get(species) or (mass_a if species == name_a else mass_b)
         after += sum(_kinetic(mass, x.weights, x.velocities.T) for x in batches)
     result.energy_change = after - before
-    for key, cells, name in (("a", a, name_a), ("b", b, name_b)):
-        data = host[key]
-        cells.velocities[...] = xp.asarray(data["v"])
-        cells.weights[...] = xp.asarray(data["w"])
-        result.removed[name] = xp.asarray(data["w"] <= 0.0)
+    for data, cells, name in ((ha, a, name_a), (hb, b, name_b)):
+        cells.velocities[...] = xp.asarray(data.v)
+        cells.weights[...] = xp.asarray(data.w)
+        result.removed[name] = xp.asarray(data.w <= 0.0)
         if same:
             break
     result.counts = xp.asarray(counts)
