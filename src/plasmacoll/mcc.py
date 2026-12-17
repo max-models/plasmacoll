@@ -95,7 +95,7 @@ import math
 import os
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
 import cunumpy as xp
@@ -179,7 +179,11 @@ class MCCDiagnostics:
     Attributes:
         candidates: Markers that drew a (real or null) collision.
         null_collisions: Candidates that drew the null collision.
-        counts: Real collisions per process name.
+        counts: Real collisions per process name (markers).
+        weights: The physical events per process name: the summed weights of
+            the markers counted in ``counts``. With markers of unequal weight
+            this, not ``counts`` times a mean weight, is the number of
+            collisions in the gas.
         bound_violations: Candidates whose real frequency exceeded ``nu_max``,
             which should be zero; otherwise the collision rate is too low.
         collision_probability: ``1 - exp(-nu_max dt)``, the probability of a
@@ -191,12 +195,14 @@ class MCCDiagnostics:
             then need not sum over every marker).
         forced: Per boosted process name, the events that only made products
             (`plasmacoll.process.CollisionProcess.boost`); ``counts``
-            holds the events in which the incident marker collided.
+            and ``weights`` hold the events in which the incident marker
+            collided, an unbiased estimate of the process's events.
     """
 
     candidates: int = 0
     null_collisions: int = 0
     counts: dict[str, int] = field(default_factory=dict)
+    weights: dict[str, float] = field(default_factory=dict)
     forced: dict[str, int] = field(default_factory=dict)
     bound_violations: int = 0
     collision_probability: float = 0.0
@@ -547,6 +553,13 @@ def _kronecker(rng: Any, num: int) -> Array:
     return (offset + _GOLDEN_STEP * xp.arange(num, dtype=float)) % 1.0
 
 
+def _weight_sum(weights: Array, rows: Array) -> float:
+    """Return the summed ``weights`` of the markers ``rows`` (the physical events)."""
+    if rows.shape[0] == 0:
+        return 0.0
+    return float(xp.sum(xp.asarray(weights[rows], dtype=float)))
+
+
 def _kinetic_energy(mass: float, weights: Array, velocities: Array) -> float:
     """Return ``sum w m v^2 / 2`` (J) of marker-major ``velocities``.
 
@@ -773,6 +786,7 @@ class MonteCarloCollisions:
         self._backgrounds = {bg.name: bg for bg in backgrounds}
         if len(self._backgrounds) != len(backgrounds):
             raise ValueError("background names must be unique")
+        self._superelastic_floor = float(superelastic_floor)
         self._processes = {
             name: self._with_superelastic(procs, superelastic_floor)
             for name, procs in processes.items()
@@ -850,6 +864,55 @@ class MonteCarloCollisions:
         if background.name not in self._backgrounds:
             raise KeyError(f"No background {background.name!r} to replace")
         self._backgrounds[background.name] = background
+        self._tabulate_bounds()
+
+    def set_cross_section(self, name: str, cross_section: CrossSection) -> None:
+        """Replace the cross section of the process ``name``, e.g. as a population changes.
+
+        The process keeps everything else; an ``energy_loss`` left at None
+        follows the threshold of the new cross section. Its superelastic
+        inverse, if it has an ``upper_state``, is built again by detailed
+        balance, and the frequency bounds and the compiled-kernel arrays are
+        tabulated again, as by `set_background`: call it between steps. A
+        process of that name of every species changes.
+
+        Args:
+            name: The name of the process (`CollisionProcess.name`).
+            cross_section: Its new cross section.
+
+        Raises:
+            KeyError: If no species has a process ``name``.
+            ValueError: If ``name`` is a superelastic inverse, whose cross
+                section follows from its excitation's.
+        """
+        found = False
+        for species, processes in self._processes.items():
+            if not any(process.name == name for process in processes):
+                continue
+            found = True
+            inverses = {
+                f"{process.name} (superelastic)"
+                for process in processes
+                if process.upper_state is not None
+            }
+            if name in inverses:
+                raise ValueError(
+                    f"{name!r} is the inverse of an excitation, whose cross section "
+                    "it follows; set the excitation's instead"
+                )
+            new = {}
+            for process in processes:
+                if process.name == name:
+                    changed = replace(process, cross_section=cross_section)
+                    new[name] = changed
+                    if changed.upper_state is not None:
+                        inverse = changed.superelastic(self._superelastic_floor)
+                        new[inverse.name] = inverse
+            self._processes[species] = tuple(
+                new.get(process.name, process) for process in processes
+            )
+        if not found:
+            raise KeyError(f"No process {name!r} to replace")
         self._tabulate_bounds()
 
     @method(
@@ -1419,6 +1482,7 @@ class MonteCarloCollisions:
         for index, process in enumerate(processes):
             local = xp.where(chosen == index)[0]
             diagnostics.counts[process.name] = int(local.shape[0])
+            diagnostics.weights[process.name] = _weight_sum(weights, candidates[local])
             if local.shape[0] == 0:
                 continue
 
@@ -1452,6 +1516,7 @@ class MonteCarloCollisions:
             forced = local[~real]
             local = local[real]
             diagnostics.counts[process.name] = int(local.shape[0])
+            diagnostics.weights[process.name] = _weight_sum(weights, candidates[local])
             diagnostics.forced[process.name] = int(forced.shape[0])
             if forced.shape[0]:
                 rows = candidates[forced]
@@ -1478,6 +1543,7 @@ class MonteCarloCollisions:
         positions: Array,
         weights: Array,
         counts: np.ndarray,
+        weight_sums: np.ndarray,
         parents: Array,
         electrons: Array,
         ions: Array,
@@ -1490,6 +1556,7 @@ class MonteCarloCollisions:
         """The counters, the products and the energy change after the kernel ran."""
         for index, name in enumerate(plan.names):
             diagnostics.counts[name] = int(counts[index])
+            diagnostics.weights[name] = float(weight_sums[index])
         diagnostics.null_collisions = int(counts[plan.num_processes])
         violations = int(counts[plan.num_processes + 1])
         diagnostics.bound_violations = violations
@@ -1571,6 +1638,7 @@ class MonteCarloCollisions:
             uniforms[0] = _kronecker(self._rng, num)
         # the last slots of the counts: null collisions, bound violations, products
         counts = xp.zeros(plan.num_processes + 3, dtype=xp.int64)
+        weight_sums = xp.zeros(plan.num_processes)
         parents = xp.empty(num, dtype=xp.int64)
         electrons = xp.empty((3, num))
         ions = xp.empty((3, num))
@@ -1590,6 +1658,7 @@ class MonteCarloCollisions:
             float(self._masses[species]),
             *plan.device_arguments(),
             counts,
+            weight_sums,
             parents,
             electrons,
             ions,
@@ -1600,9 +1669,13 @@ class MonteCarloCollisions:
         for axis, copy in enumerate(copied):
             if copy:
                 rows[axis] = components[axis]
-        # the counts and the energy change in one transfer (a readback waits for the device)
-        packed = xp.to_numpy(xp.concatenate([counts.astype(xp.float64), energy]))
-        host_counts = packed[:-1].astype(np.int64)
+        # the counts, the weight sums and the energy change in one transfer (a
+        # readback waits for the device)
+        packed = xp.to_numpy(
+            xp.concatenate([counts.astype(xp.float64), weight_sums, energy])
+        )
+        host_counts = packed[: plan.num_processes + 3].astype(np.int64)
+        host_weights = packed[plan.num_processes + 3 : -1]
         host_energy = packed[-1:]
         made = int(host_counts[-1])
         if made:  # the products were appended in any order: sort by their parent
@@ -1616,6 +1689,7 @@ class MonteCarloCollisions:
             positions,
             weights,
             host_counts,
+            host_weights,
             parents,
             electrons,
             ions,
@@ -1674,6 +1748,7 @@ class MonteCarloCollisions:
         if self._stratified:
             uniforms[0] = _kronecker(self._rng, num)
         counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        weight_sums = np.zeros(plan.num_processes)
         parents = np.empty(num, dtype=np.int64)
         electrons = np.empty((3, num))
         ions = np.empty((3, num))
@@ -1689,6 +1764,7 @@ class MonteCarloCollisions:
                 float(self._masses[species]),
                 *plan.arguments,
                 counts,
+                weight_sums,
                 parents,
                 electrons,
                 ions,
@@ -1704,6 +1780,7 @@ class MonteCarloCollisions:
             positions,
             weights,
             counts,
+            weight_sums,
             parents,
             electrons,
             ions,

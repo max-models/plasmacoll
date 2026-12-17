@@ -67,6 +67,7 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
     for implementation in ("pyccel", "numpy"):
         velocities = start.copy()
         counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        weight_sums = np.zeros(plan.num_processes)
         parents = np.empty(num_candidates, dtype=np.int64)
         electrons = np.empty((3, num_candidates))
         ions = np.empty((3, num_candidates))
@@ -75,11 +76,12 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
             made = MCC_COLLIDE(
                 velocities[0], velocities[1], velocities[2], weights, candidates,
                 normals, uniforms, nu_max, M_E, *plan.arguments,
-                counts, parents, electrons, ions, energy,
+                counts, weight_sums, parents, electrons, ions, energy,
             )  # fmt: skip
         outputs[implementation] = (
             velocities,
             counts,
+            weight_sums,
             parents[:made],
             electrons[:, :made],
             ions[:, :made],
@@ -89,6 +91,7 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
         np.testing.assert_allclose(compiled, python, rtol=1.0e-12, atol=0.0)
     counts = outputs["pyccel"][1]
     assert counts[:4].min() > 0  # every process happened
+    assert outputs["pyccel"][2].min() > 0  # their weights summed
     assert counts[-1] == 0  # no bound violation under the operator's bound
 
 
@@ -131,21 +134,23 @@ def test_mcc_kernel_takes_float32_velocities() -> None:
     for dtype in (np.float32, np.float64):
         velocities = start.astype(dtype)
         counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        weight_sums = np.zeros(plan.num_processes)
         parents = np.empty(num_candidates, dtype=np.int64)
         electrons, ions = np.empty((3, num_candidates)), np.empty((3, num_candidates))
         energy = np.zeros(1)
         made = MCC_COLLIDE(
             velocities[0], velocities[1], velocities[2], weights, candidates,
             normals, uniforms, nu_max, M_E, *plan.arguments,
-            counts, parents, electrons, ions, energy,
+            counts, weight_sums, parents, electrons, ions, energy,
         )  # fmt: skip
-        results[dtype] = (velocities, counts, electrons[:, :made], energy)
+        results[dtype] = (velocities, counts, electrons[:, :made], energy, weight_sums)
     single, double = results[np.float32], results[np.float64]
     assert single[0].dtype == np.float32
     np.testing.assert_allclose(single[0], double[0].astype(np.float32), rtol=1e-6)
     np.testing.assert_array_equal(single[1], double[1])
     np.testing.assert_allclose(single[2], double[2], rtol=1e-12)
     np.testing.assert_allclose(single[3], double[3], rtol=1e-6)
+    np.testing.assert_array_equal(single[4], double[4])
     MAX = MAX_SQUARED_SPEED(start[0], start[1], start[2])
     assert MAX == pytest.approx(float(np.max(np.sum(start.astype(float) ** 2, axis=0))))
 

@@ -156,6 +156,7 @@ def mcc_collide(
     table_energy: "float[:]",
     table_sigma: "float[:]",
     counts: "int64[:]",
+    weight_sums: "float[:]",
     product_parent: "int64[:]",
     product_electron: "float[:,:]",
     product_ion: "float[:,:]",
@@ -172,7 +173,8 @@ def mcc_collide(
     density (1/m^3), the mass of its lookup energy, its energy ``loss`` (J), threshold
     (eV), energy ``sharing`` and its width (J), and its table in ``table_energy`` and
     ``table_sigma``. ``counts`` gets the collisions per process and, at the end, the
-    null collisions and the bound violations; an ionization writes its parent, the new
+    null collisions and the bound violations, ``weight_sums`` the summed ``weights`` of
+    the markers that collided per process (the physical events); an ionization writes its parent, the new
     electron's and the ion's velocity to the ``product_*`` arrays. ``energy_change[0]``
     gets the change of the incident markers' kinetic energy (J, with their weights).
     Returns the number of products.
@@ -229,6 +231,7 @@ def mcc_collide(
             counts[num_processes] += 1
             continue
         counts[chosen] += 1
+        weight_sums[chosen] += weights[i]
         p = chosen
         neutral_mass = background_mass[background[p]]
         total_mass = mass + neutral_mass

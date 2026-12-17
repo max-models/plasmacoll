@@ -6,6 +6,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `MCCDiagnostics.weights`: the physical events per process of an MCC step, the summed weights
+  of the markers that collided, beside the marker `counts`; filled on the fused kernel (CPU and
+  CUDA: the `mcc_collide` kernel takes a `weight_sums` array after `counts`), the per-process
+  path and for boosted processes.
+- `MonteCarloCollisions.set_cross_section(name, cross_section)`: replaces a process's cross
+  section between steps, with its superelastic inverse, the frequency bound and the kernel
+  arrays.
 - `plasmacoll.krstic_schultz`: the quantal elastic and momentum-transfer cross sections of
   H⁺ + H and H⁺ + H₂ and the H⁺ + H spin exchange of Krstić and Schultz, IAEA APID vol. 8
   (1998), as tabulated (0.1–100 eV CM) and as fitted, with catalogue entries
