@@ -32,6 +32,8 @@ key                                   reaction                                  
 ``h2plus_dissociative_recombination`` e + H2+(v) -> H(1s) + H(n >= 2), v = 0..18 eq. (186), table 38
 ``_v``
 ``h3plus_dissociative_recombination`` e + H3+(v=0) -> H2 + H, 3H                 eqs. (230), (231)
+``h_h2_vibrational_v``                H + H2(v=0) -> H + H2(v'), v' = 1..5       eqs. (161), (162),
+                                                                                 table 34
 ====================================  =========================================  ===================
 
 Energies are in eV and cross sections in m^2 (the report's are in cm^2).
@@ -60,7 +62,8 @@ eV, which this module uses.
 
 The per-level fits are functions of the level: `proton_h2_charge_exchange_fit`,
 `h2plus_dissociative_recombination_fit` (no level: the total of eq. (185)) and
-`h3plus_dissociative_recombination_fit`. The dissociative recombinations are
+`h3plus_dissociative_recombination_fit`, `hydrogen_atom_vibrational_excitation_fit`
+(the V-T excitation by H atoms). The dissociative recombinations are
 against the electron's energy relative to the ion (``"center_of_mass"``).
 Table 25's measured population of H2+(v) formed by electron impact on H2(v=0),
 behind eq. (185), is `H2PLUS_ELECTRON_IMPACT_POPULATIONS`.
@@ -90,7 +93,9 @@ __all__ = [
     "DISSOCIATIVE_ATTACHMENT_LEVELS",
     "H2PLUS_DISSOCIATIVE_RECOMBINATION_LEVELS",
     "H2PLUS_ELECTRON_IMPACT_POPULATIONS",
+    "H2_VIBRATIONAL_ENERGIES",
     "H3PLUS_DISSOCIATIVE_RECOMBINATION_BRANCHING",
+    "HYDROGEN_ATOM_VIBRATIONAL_EXCITATION",
     "HMINUS_H_COEFFICIENTS",
     "H_MINUS_BINDING_ENERGY",
     "JANEV_2003",
@@ -104,6 +109,7 @@ __all__ = [
     "dissociative_attachment_levels",
     "h2plus_dissociative_recombination_fit",
     "h3plus_dissociative_recombination_fit",
+    "hydrogen_atom_vibrational_excitation_fit",
     "proton_h2_charge_exchange_fit",
 ]
 
@@ -1099,4 +1105,102 @@ def h3plus_dissociative_recombination_fit() -> HydrogenFit:
         _h3plus_dr,
         valid_from=5.0e-4,
         valid_to=30.0,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Vibrational excitation of H2 by H-atom impact (V-T), eqs. (161), (162), table 34.
+# --------------------------------------------------------------------------- #
+
+#: Table 34: (E_0v' [eV], (a_1..a_4), (b_1..b_6)) of eqs. (162a), (162b) for
+#: H + H2(v=0) -> H + H2(v'), v' = 1..5; no a_i (sigma< = 0) for v' = 4, 5.
+HYDROGEN_ATOM_VIBRATIONAL_EXCITATION: dict[
+    int, tuple[float, tuple[float, ...], tuple[float, ...]]
+] = {
+    1: (1.55, (3.15, 1.00, 9.84, 16.58), (16.50, 37.45, 1.29, 0.57, 5.22e-4, 0.94)),
+    2: (2.04, (4.33, 1.61, 12.5, 3.92), (3.55, 31.31, 1.47, 0.50, 3.25e-4, 0.96)),
+    3: (2.50, (9.56, 1.56, 8.16, 16.20), (4.57, 213.7, 1.88, 0.66, 1.45e-4, 1.13)),
+    4: (0.0, (), (4.03, 132.0, 2.82, 0.76, 4.31e-4, 1.12)),
+    5: (0.0, (), (7.14, 91.4, 1.77, 0.80, 2.54e-4, 1.12)),
+}  # fmt: skip
+#: Table 23: the excitation energies E_exc(v) of H2(X, v) [eV], v = 0..14.
+H2_VIBRATIONAL_ENERGIES: tuple[float, ...] = (
+    0.0, 0.516, 1.003, 1.461, 1.891, 2.293, 2.667, 3.012, 3.327, 3.611,
+    3.863, 4.086, 4.254, 4.384, 4.461,
+)  # fmt: skip
+
+
+def _hydrogen_atom_vt(level: int) -> Callable[[np.ndarray], np.ndarray]:
+    """Eqs. (161), (162) [m^2], E the H atom's lab energy in eV."""
+    e0, a, (b1, b2, b3, b4, b5, b6) = HYDROGEN_ATOM_VIBRATIONAL_EXCITATION[level]
+
+    def fit(energy: np.ndarray) -> np.ndarray:
+        high = b1 * np.exp(-b2 / energy**b3) / (energy**b4 * (1.0 + b5 * energy**b6))
+        if not a:
+            return _A2 * high
+        a1, a2, a3, a4 = a
+        low = a1 / energy**a2 * (1.0 - (e0 / energy) ** a3) ** a4
+        return _A2 * (low + high)
+
+    return fit
+
+
+def _vt_rules() -> dict:
+    """The SymPy rule of `hydrogen_atom_vibrational_excitation_fit` at v' = 1 (for the tests)."""
+    import sympy
+
+    e = sympy.symbols("energy", positive=True)
+    f = sympy.Float
+    low = f(3.15) / e * (1 - (f(1.55) / e) ** f(9.84)) ** f(16.58)
+    high = (
+        f(16.50)
+        * sympy.exp(-f(37.45) / e ** f(1.29))
+        / (e ** f(0.57) * (1 + f(5.22e-4) * e ** f(0.94)))
+    )
+    return {
+        "vt": Rule(
+            f(1.0e-20) * (low + high),
+            implementation=lambda energy: hydrogen_atom_vibrational_excitation_fit(1)(
+                energy
+            ),
+            ranges={"energy": (2.0, 1.0e3)},
+        )
+    }
+
+
+@method(
+    equations={
+        "vt": r"\sigma(0 \to v') = \frac{a_1}{E^{a_2}}\Big[1 - \Big(\frac{E_{0v'}}{E}\Big)^{a_3}\Big]^{a_4} + \frac{b_1 e^{-b_2/E^{b_3}}}{E^{b_4}(1 + b_5E^{b_6})} \quad [10^{-16}\,\mathrm{cm}^2], \qquad \text{eqs. (161), (162), table 34}",
+    },
+    assumptions=(
+        r"$E$ the H atom's energy with H$_2$(v = 0) at rest (lab), in eV; $v' = 1..5$, fitted to IOSA close-coupling results ($E_\mathrm{cm} \lesssim 100$ eV)",
+        r"the threshold: $E_{0v'}$ of table 34 for $v' = 1..3$; for $v' = 4, 5$, which have no $a_i$, the lab threshold $\frac32 E_\mathrm{exc}(v')$ of table 23",
+        r"eq. (163), the scaling of $v' \ge 6$ from $v' = 5$, is not implemented: as printed ($E' = E\,E_{v'}/E_5$) it shifts the higher levels to lower energies",
+    ),
+    references=(
+        "[Janev, Reiter and Samm, Jül-4105 (2003)](https://eirene.de/Documentation/report_4105.pdf), eqs. (161), (162), tables 23, 34",
+    ),
+    symbolic=lambda: _vt_rules(),
+)
+def hydrogen_atom_vibrational_excitation_fit(level: int) -> HydrogenFit:
+    """The V-T excitation H + H2(v=0) -> H + H2(v'), v' = 1..5, eqs. (161), (162).
+
+    Against the H atom's energy with the molecule at rest. The de-excitation
+    follows by detailed balance (`plasmacoll.CollisionProcess` with
+    ``statistical_weight_ratio``).
+
+    Args:
+        level: The final vibrational level v', 1 to 5.
+    """
+    if level not in HYDROGEN_ATOM_VIBRATIONAL_EXCITATION:
+        raise ValueError("level must be in [1, 5]")
+    e0, a, _ = HYDROGEN_ATOM_VIBRATIONAL_EXCITATION[level]
+    threshold = e0 if a else 1.5 * H2_VIBRATIONAL_ENERGIES[level]
+    return HydrogenFit(
+        f"h_h2_vibrational_{level}",
+        f"H + H2(v=0) -> H + H2(v={level})",
+        "eqs. (161), (162), table 34",
+        threshold,
+        "lab",
+        _hydrogen_atom_vt(level),
     )

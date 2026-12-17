@@ -12,7 +12,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (186), table 38), `h3plus_dissociative_recombination_fit` (eqs. (230), (231)), the
   Maxwellian `radiative_recombination_rate` (eqs. (21), (22)) and
   `three_body_recombination_rate` (detailed balance of the ionization; the report's eq. (25)
-  prints a Saha factor 8 times too small) of H⁺, and their catalogue entries
+  prints a Saha factor 8 times too small) of H⁺, the V–T excitation H + H₂(0 → v′ = 1..5)
+  `hydrogen_atom_vibrational_excitation_fit` (eqs. (161), (162), table 34), and catalogue entries
   (`Hp_H2_charge_exchange`, `e_H2p_dissociative_recombination`,
   `e_H3p_dissociative_recombination`). `test_shipped_data.py` checks each against values the
   report prints. `PLANCK` in `plasmacoll.constants`.

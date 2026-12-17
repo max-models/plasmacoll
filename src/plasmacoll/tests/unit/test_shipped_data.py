@@ -29,6 +29,7 @@ from plasmacoll.janev import (
     PROTON_H2_CHARGE_EXCHANGE_MAX_LEVEL,
     h2plus_dissociative_recombination_fit,
     h3plus_dissociative_recombination_fit,
+    hydrogen_atom_vibrational_excitation_fit,
     proton_h2_charge_exchange_fit,
 )
 
@@ -41,6 +42,7 @@ FITS = (
     + [h2plus_dissociative_recombination_fit()]
     + [h2plus_dissociative_recombination_fit(v) for v in range(19)]
     + [h3plus_dissociative_recombination_fit()]
+    + [hydrogen_atom_vibrational_excitation_fit(v) for v in range(1, 6)]
 )
 
 
@@ -216,3 +218,26 @@ def test_catalogue_entries_are_the_fits(key, fit) -> None:
     assert entry.reference_cross_section == pytest.approx(
         float(fit(entry.reference_energy))
     )
+
+
+def test_hydrogen_atom_vibrational_excitation_against_the_report() -> None:
+    # figure 35: 0 -> 1 peaks at 1.6e-16 cm^2 near 25 eV, 0 -> 4 at 6e-17 cm^2 near 10 eV
+    energy = np.geomspace(3.0, 1.0e3, 4001)
+    for level, peak, low, high in ((1, 1.6e-16, 15.0, 40.0), (4, 6.0e-17, 6.0, 15.0)):
+        sigma = hydrogen_atom_vibrational_excitation_fit(level)(energy)
+        assert sigma.max() == pytest.approx(peak * CM2, rel=0.1)
+        assert low < energy[np.argmax(sigma)] < high
+    # eq. (162) by hand, 0 -> 2 at 5 eV
+    e = 5.0
+    expected = 4.33 / e**1.61 * (1 - (2.04 / e) ** 12.5) ** 3.92 + 3.55 * math.exp(
+        -31.31 / e**1.47
+    ) / (e**0.50 * (1 + 3.25e-4 * e**0.96))
+    assert float(hydrogen_atom_vibrational_excitation_fit(2)(e)) == pytest.approx(
+        expected * 1e-20
+    )
+    # no a_i for v' = 4, 5: the threshold is 3/2 E_exc(v') of table 23
+    assert hydrogen_atom_vibrational_excitation_fit(5).threshold == pytest.approx(
+        1.5 * 2.293
+    )
+    with pytest.raises(ValueError, match="level"):
+        hydrogen_atom_vibrational_excitation_fit(6)

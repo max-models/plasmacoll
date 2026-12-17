@@ -167,6 +167,7 @@ The hydrogen ions and the recombination of H⁺ come from the same report:
 | `h2plus_dissociative_recombination_fit()`      | e + H₂⁺ → H(1s) + H(n ≥ 2), total     | eq. (185)                  |
 | `h2plus_dissociative_recombination_fit(v)`     | the same from H₂⁺(v), v = 0..18       | eq. (186), table 38        |
 | `h3plus_dissociative_recombination_fit()`      | e + H₃⁺(v=0) → H₂ + H, 3H             | eqs. (230), (231)          |
+| `hydrogen_atom_vibrational_excitation_fit(v)` | H + H₂(0) → H + H₂(v′), v′ = 1..5      | eqs. (161), (162), table 34|
 | `atomic_hydrogen.radiative_recombination_rate` | e + H⁺ → H(n) + hν, Maxwellian rate   | eqs. (21), (22)            |
 | `atomic_hydrogen.three_body_recombination_rate`| e + H⁺ + e → H(n) + e, Maxwellian rate| eq. (25)                   |
 
