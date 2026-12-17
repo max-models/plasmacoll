@@ -25,12 +25,14 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import cunumpy as xp
 import numpy as np
 from methodcard import method
 
 from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS, ELEMENTARY_CHARGE
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.rates import rate_coefficient
+from plasmacoll.units import to_unit
 from plasmacoll.vibrational import H2_GROUND_STATE_VIBRATIONAL_ENERGY_EV
 
 __all__ = [
@@ -48,6 +50,11 @@ H2_MASS = 2.01588 * ATOMIC_MASS
 Transitions = Mapping[tuple[int, int], float]
 
 
+def _host(values: Any) -> np.ndarray:
+    """Return NumPy or CuPy ``values`` as a float array on the host."""
+    return np.asarray(xp.to_numpy(xp.asarray(values, dtype=float)), dtype=float)
+
+
 def _check_level(level: int, num_levels: int) -> None:
     if not 0 <= level < num_levels:
         raise ValueError(f"level {level} is not in 0..{num_levels - 1}")
@@ -63,6 +70,7 @@ def maxwellian_electron_rates(
     section. The inverses are not included: pass the same temperature as
     ``balance_temperature`` to `VibrationalKinetics.add_electron_impact`.
     """
+    temperature = float(to_unit(temperature, "eV", "temperature"))
     if temperature <= 0.0:
         raise ValueError("temperature must be > 0")
     return {
@@ -137,7 +145,7 @@ def ssh_rates(
         "vv": r"R_{v,w} = k_{v,w} n_v n_w - k'_{v,w} n_{v-1} n_{w+1}, \quad k'_{v,w} = k_{v,w} e^{-(E_v - E_{v-1} - E_{w+1} + E_w)/T_g}",
         "balance": r"k_{u \to v} = k_{v \to u}\, e^{-(E_u - E_v)/T}",
         "wall": r"\nu^\mathrm{wall}_v = \gamma_v \frac{\bar c}{4} \frac{A}{V}, \quad \bar c = \sqrt{8 T_g / (\pi m)}",
-        "steady": r"J \delta n = -F(n), \quad \textstyle\sum_v n_v = N \text{ replacing the row of the most populated level when there is neither loss nor source}",
+        "steady": r"J \delta n = -F(n), \quad \textstyle\sum_v n_v = N \text{ replacing the row of the most populated level when there is neither loss nor source}; \text{backward Euler with a growing } \Delta t \text{ first where a Newton step turns a population negative}",
         "transient": r"n^{k+1} - n^k = \Delta t\, F(n^{k+1}) \text{ (backward Euler, Newton per step)}",
     },
     assumptions=(
@@ -158,7 +166,9 @@ class VibrationalKinetics:
     Build it level by level with the ``add_*`` methods (each returns the
     instance), then solve for the steady populations or integrate in time.
     Densities in m^-3, rate coefficients in m^3/s, frequencies in s^-1,
-    temperatures in eV.
+    temperatures in eV; the scalars also take astropy Quantities or strings
+    (``"300 K"``, ``"1e17 cm^-3"``). The ladder is small, so it is solved on the
+    host: NumPy or CuPy arrays in, NumPy arrays out.
 
     Args:
         gas_temperature: ``kT`` of the gas in eV: the temperature of the V-T and
@@ -174,9 +184,11 @@ class VibrationalKinetics:
         mass: float = H2_MASS,
     ) -> None:
         """Start a ladder without any process."""
+        gas_temperature = float(to_unit(gas_temperature, "eV", "gas_temperature"))
+        mass = float(to_unit(mass, "kg", "mass"))
         if gas_temperature <= 0.0:
             raise ValueError("gas_temperature must be > 0")
-        levels = np.asarray(energies, dtype=float)
+        levels = _host(to_unit(energies, "eV", "energies"))
         if levels.ndim != 1 or levels.size < 2 or np.any(np.diff(levels) <= 0.0):
             raise ValueError("energies must be at least two increasing levels")
         if mass <= 0.0:
@@ -200,6 +212,8 @@ class VibrationalKinetics:
 
     def boltzmann(self, temperature: float, total: float = 1.0) -> np.ndarray:
         """Return the Boltzmann populations at ``temperature`` (eV) summing to ``total``."""
+        temperature = float(to_unit(temperature, "eV", "temperature"))
+        total = float(to_unit(total, "m^-3", "total"))
         if temperature <= 0.0:
             raise ValueError("temperature must be > 0")
         weights = np.exp(-(self.energies - self.energies[0]) / temperature)
@@ -216,6 +230,11 @@ class VibrationalKinetics:
         With ``balance_temperature`` every transition also gets its inverse
         ``k_{u -> v} = k exp(-(E_v - E_u)/T)``.
         """
+        density = float(to_unit(density, "m^-3", "density"))
+        if balance_temperature is not None:
+            balance_temperature = float(
+                to_unit(balance_temperature, "eV", "balance_temperature")
+            )
         if density < 0.0:
             raise ValueError("density must be >= 0")
         if balance_temperature is not None and balance_temperature <= 0.0:
@@ -260,7 +279,7 @@ class VibrationalKinetics:
         `landau_teller_rates`). The excitations ``v-1 -> v`` follow from detailed
         balance at the gas temperature. Call it once per partner (H2, H).
         """
-        values = np.asarray(rates, dtype=float)
+        values = _host(rates)
         if values.shape != (self.num_levels,):
             raise ValueError(
                 f"rates must have {self.num_levels} entries, one per level"
@@ -276,7 +295,7 @@ class VibrationalKinetics:
 
         The inverses follow from detailed balance at the gas temperature.
         """
-        values = np.asarray(rates, dtype=float)
+        values = _host(rates)
         size = self.num_levels
         if values.shape != (size, size):
             raise ValueError(f"rates must be a {size} x {size} matrix")
@@ -303,9 +322,8 @@ class VibrationalKinetics:
         ``probability`` is per wall collision, one value or one per level (the
         one of ``v = 0`` unused); ``area_per_volume`` is ``A/V`` in m^-1.
         """
-        gamma = np.broadcast_to(
-            np.asarray(probability, dtype=float), (self.num_levels,)
-        )
+        gamma = np.broadcast_to(_host(probability), (self.num_levels,))
+        area_per_volume = float(to_unit(area_per_volume, "m^-1", "area_per_volume"))
         if np.any((gamma < 0.0) | (gamma > 1.0)):
             raise ValueError("probability must be in [0, 1]")
         if area_per_volume < 0.0:
@@ -324,7 +342,7 @@ class VibrationalKinetics:
     def add_loss(self, frequencies: float | Sequence[float]) -> VibrationalKinetics:
         """Add a removal frequency (s^-1) per level: dissociation, ionization, pumping."""
         values = np.broadcast_to(
-            np.asarray(frequencies, dtype=float), (self.num_levels,)
+            _host(to_unit(frequencies, "s^-1", "frequencies")), (self.num_levels,)
         )
         if np.any(values < 0.0):
             raise ValueError("the loss frequencies must be >= 0")
@@ -333,7 +351,9 @@ class VibrationalKinetics:
 
     def add_source(self, rates: float | Sequence[float]) -> VibrationalKinetics:
         """Add a source (m^-3 s^-1) per level, e.g. the feed gas into ``v = 0``."""
-        values = np.broadcast_to(np.asarray(rates, dtype=float), (self.num_levels,))
+        values = np.broadcast_to(
+            _host(to_unit(rates, "m^-3 s^-1", "rates")), (self.num_levels,)
+        )
         if np.any(values < 0.0):
             raise ValueError("the sources must be >= 0")
         self.sources = self.sources + values
@@ -371,7 +391,7 @@ class VibrationalKinetics:
 
     def rate_of_change(self, populations: Sequence[float]) -> np.ndarray:
         """Return ``dn/dt`` in m^-3 s^-1 at ``populations`` (m^-3)."""
-        n = np.asarray(populations, dtype=float)
+        n = _host(populations)
         return self._linear() @ n + self._vv_terms(n)[0] + self.sources
 
     def _residual(
@@ -383,6 +403,57 @@ class VibrationalKinetics:
     def _conserving(self) -> bool:
         return not (np.any(self.losses > 0.0) or np.any(self.sources > 0.0))
 
+    def _implicit_step(
+        self,
+        n: np.ndarray,
+        dt: float,
+        linear: np.ndarray,
+        rtol: float,
+        max_iterations: int,
+    ) -> np.ndarray | None:
+        """Return the backward Euler step of ``dt`` from ``n``, None without convergence."""
+        identity = np.eye(self.num_levels)
+        guess = n.copy()
+        for _ in range(max_iterations):
+            change, jacobian = self._residual(guess, linear)
+            step = np.linalg.solve(identity - dt * jacobian, n + dt * change - guess)
+            guess = guess + step
+            if np.max(np.abs(step)) <= rtol * max(
+                np.abs(guess).sum(), np.finfo(float).tiny
+            ):
+                return guess
+        return None
+
+    def _newton(
+        self,
+        n: np.ndarray,
+        total: float | None,
+        linear: np.ndarray,
+        rtol: float,
+        max_iterations: int,
+    ) -> np.ndarray | None:
+        """Return the steady state by Newton's method from ``n``, None if it fails.
+
+        It fails when a step turns a population negative by more than ``rtol``
+        of the total, or after ``max_iterations``.
+        """
+        for _ in range(max_iterations):
+            residual, jacobian = self._residual(n, linear)
+            if total is not None:
+                # replace the balance of the most populated level, whose rounding
+                # error the sum shares, not that of a sparse one it would swamp
+                row = int(np.argmax(n))
+                residual[row] = n.sum() - total
+                jacobian[row, :] = 1.0
+            step = np.linalg.solve(jacobian, -residual)
+            scale = max(n.sum(), np.finfo(float).tiny)
+            if np.any(n + step < -rtol * scale):
+                return None
+            n = np.maximum(n + step, 0.0)
+            if np.max(np.abs(step)) <= rtol * scale:
+                return n
+        return None
+
     def steady_state(
         self,
         total_density: float | None = None,
@@ -390,38 +461,53 @@ class VibrationalKinetics:
         rtol: float = 1.0e-12,
         max_iterations: int = 100,
     ) -> np.ndarray:
-        """Return the steady populations (m^-3) by Newton's method.
+        """Return the steady populations (m^-3).
 
+        Newton's method from ``initial``, the Boltzmann populations at the gas
+        temperature by default. Where a Newton step overshoots below zero, it
+        steps in time first (backward Euler with a growing step, which keeps
+        the populations positive) and then takes Newton's method again.
         Without losses or sources the total is not set by the equations:
-        ``total_density`` then replaces one of them. ``initial`` is the first
-        guess, the Boltzmann populations at the gas temperature by default.
+        ``total_density`` then replaces one of them, and ``initial`` is scaled
+        to it.
         """
         conserving = self._conserving()
+        if total_density is not None:
+            total_density = float(to_unit(total_density, "m^-3", "total_density"))
         if conserving and total_density is None:
             raise ValueError("without losses and sources, total_density is needed")
         if total_density is not None and total_density <= 0.0:
             raise ValueError("total_density must be > 0")
         if initial is not None:
-            n = np.asarray(initial, dtype=float).copy()
+            n = _host(initial).copy()
+            if n.shape != (self.num_levels,) or np.any(n < 0.0):
+                raise ValueError(
+                    f"initial must have {self.num_levels} entries, none negative"
+                )
         else:
             n = self.boltzmann(self.gas_temperature, total_density or 1.0)
+        total = total_density if conserving else None
+        if total is not None:
+            if n.sum() <= 0.0:
+                raise ValueError("initial must not be all zero")
+            n = n * (total / n.sum())
         linear = self._linear()
-        for _ in range(max_iterations):
-            residual, jacobian = self._residual(n, linear)
-            if conserving:
-                # replace the balance of the most populated level, whose rounding
-                # error the sum shares, not that of a sparse one it would swamp
-                row = int(np.argmax(n))
-                residual[row] = n.sum() - float(total_density or 0.0)
-                jacobian[row, :] = 1.0
-            step = np.linalg.solve(jacobian, -residual)
-            scale = 1.0
-            # damp the step so that no population turns negative
-            while np.any(n + scale * step < 0.0) and scale > 1.0e-8:
-                scale *= 0.5
-            n = np.maximum(n + scale * step, 0.0)
-            if np.max(np.abs(step)) <= rtol * max(n.sum(), np.finfo(float).tiny):
-                return n
+        steady = self._newton(n, total, linear, rtol, max_iterations)
+        if steady is not None:
+            return steady
+        # pseudo-transient continuation, from the fastest time scale on
+        fastest = max(float(np.max(-np.diag(linear))), np.finfo(float).tiny)
+        dt = 1.0e-3 / fastest
+        for _ in range(max_iterations * 10):
+            following = self._implicit_step(n, dt, linear, rtol, max_iterations)
+            if following is None:
+                dt /= 10.0
+                continue
+            n = np.maximum(following, 0.0)
+            dt *= 4.0
+            steady = self._newton(n, total, linear, rtol, max_iterations)
+            if steady is not None:
+                return steady
         raise RuntimeError(f"no steady state after {max_iterations} Newton iterations")
 
     def evolve(
@@ -437,35 +523,21 @@ class VibrationalKinetics:
         increase, each step solved by Newton's method. Use logarithmically
         spaced times for a ladder whose rates span many orders.
         """
-        t = np.asarray(times, dtype=float)
-        if (
-            t.ndim != 1
-            or t.size == 0
-            or np.any(np.diff(np.concatenate([[0.0], t])) < 0.0)
-        ):
+        t = _host(to_unit(times, "s", "times")).reshape(-1)
+        if t.size == 0 or np.any(np.diff(np.concatenate([[0.0], t])) < 0.0):
             raise ValueError("times must be a non-empty increasing sequence from 0")
-        n = np.asarray(initial, dtype=float).copy()
+        n = _host(initial).copy()
         if n.shape != (self.num_levels,):
             raise ValueError(f"initial must have {self.num_levels} entries")
         linear = self._linear()
-        identity = np.eye(self.num_levels)
         result = np.empty((t.size, self.num_levels))
         previous_time = 0.0
         for index, time in enumerate(t):
-            dt = time - previous_time
-            previous = n.copy()
-            for _ in range(max_iterations):
-                change, jacobian = self._residual(n, linear)
-                step = np.linalg.solve(
-                    identity - dt * jacobian, previous + dt * change - n
-                )
-                n = n + step
-                if np.max(np.abs(step)) <= rtol * max(
-                    np.abs(n).sum(), np.finfo(float).tiny
-                ):
-                    break
-            else:
+            following = self._implicit_step(
+                n, time - previous_time, linear, rtol, max_iterations
+            )
+            if following is None:
                 raise RuntimeError(f"no convergence in the step to t = {time}")
-            result[index] = n
+            n = result[index] = following
             previous_time = time
         return result

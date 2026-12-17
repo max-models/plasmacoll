@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from types import SimpleNamespace
 
+import cunumpy as xp
 import numpy as np
 import pytest
 
@@ -157,6 +158,43 @@ def test_wall_de_excitation_frequency() -> None:
     # the wall alone empties the excited levels
     steady = ground.steady_state(TOTAL)
     np.testing.assert_allclose(steady, [TOTAL, 0.0, 0.0], atol=1e-12 * TOTAL)
+
+
+def test_a_far_initial_guess_is_damped_to_the_same_steady_state() -> None:
+    kinetics = _full_ladder()
+    steady = kinetics.steady_state(TOTAL)
+    top = np.zeros(15)
+    top[-1] = TOTAL  # every molecule in v = 14: a full Newton step overshoots below 0
+    np.testing.assert_allclose(kinetics.steady_state(TOTAL, top), steady, rtol=1e-8)
+    with pytest.raises(ValueError, match="15 entries"):
+        kinetics.steady_state(TOTAL, np.ones(3))
+    with pytest.raises(ValueError, match="none negative"):
+        kinetics.steady_state(TOTAL, -np.ones(15))
+    with pytest.raises(ValueError, match="all zero"):
+        kinetics.steady_state(TOTAL, np.zeros(15))
+    # with loss and source a far guess is not rescaled, only stepped
+    lossy = _full_ladder().add_loss(1e3).add_source([1e23] + [0.0] * 14)
+    np.testing.assert_allclose(
+        lossy.steady_state(initial=top * 1e-3).sum(), 1e20, rtol=1e-10
+    )
+
+
+def test_units_and_device_arrays_are_accepted() -> None:
+    kinetics = (
+        VibrationalKinetics("580.2 K", mass="3.347e-27 kg")
+        .add_vt(xp.asarray(landau_teller_rates(1e-19)), "1e14 cm^-3")
+        .add_wall(xp.asarray(np.full(15, 0.1)), "1 cm^-1")
+    )
+    assert kinetics.gas_temperature == pytest.approx(0.05, rel=1e-3)
+    assert kinetics.frequencies[0, 1] > 0.0
+    steady = kinetics.steady_state(
+        "1e14 cm^-3", xp.asarray(kinetics.boltzmann(GAS, TOTAL))
+    )
+    assert steady.sum() == pytest.approx(TOTAL)
+    rates = maxwellian_electron_rates({(0, 1): _excitations()[0, 1]}, "17406 K")
+    assert rates[0, 1] > 0.0
+    history = kinetics.evolve(xp.asarray(steady), "1 s")
+    np.testing.assert_allclose(history[-1], steady, rtol=1e-8)
 
 
 def test_scaling_laws() -> None:
