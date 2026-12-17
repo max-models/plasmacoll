@@ -17,7 +17,10 @@ q_a^2 q_b^2 lnL / (8 pi eps0^2)`` and ``V`` the cell volume. ``Q u = 0`` keeps t
 the symmetry of a pair the momentum, and ``Q >= 0`` makes the entropy grow, in every cell
 and for any marker weights. The softening ``delta`` (a tenth of the Gaussian width by
 default) bounds the pull between markers close in velocity, which would otherwise stiffen
-the implicit step; it changes the rates by less than 0.1 %. The pair sums are direct, O(N^2) per cell.
+the implicit step; it changes the rates by less than 0.1 %. The pair sums are direct, O(N^2) per cell;
+on the CPU with at least `CELLS_PER_THREAD` cells per OpenMP thread, the threads share the
+cells and each pair is evaluated once (about 1.6 times faster), else one thread per marker
+evaluates every pair twice.
 
 Three time steps (``scheme``):
 
@@ -36,7 +39,10 @@ options. When MPI ranks share cells (``reduce``), each rank collides its own mar
 with the rate of the whole plasma, as the binary collisions do.
 
 The kernels are ``plasmacoll.kernels.landau_density``, ``landau_score`` and
-``landau_drift`` (Pyccel, NumPy and CUDA versions, one thread per marker).
+``landau_drift`` (Pyccel, NumPy and CUDA versions, one thread per marker), and
+``landau_density_pairs``, ``landau_score_pairs`` and ``landau_drift_pairs`` (Pyccel and
+NumPy, the threads sharing the cells, each pair once; the drifts of both species of a
+pair from one evaluation).
 
 Example:
     >>> import numpy as np
@@ -57,6 +63,7 @@ References:
 
 from __future__ import annotations
 
+import os
 import warnings
 from collections.abc import Sequence
 
@@ -70,11 +77,15 @@ from plasmacoll._types import Array
 from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, VACUUM_PERMITTIVITY
 from plasmacoll.coulomb import CellMarkers, _cell_log, _rank_scale, _run
 from plasmacoll.kernels.landau_density import kernel as _density_kernel
+from plasmacoll.kernels.landau_density_pairs import kernel as _density_pairs_kernel
 from plasmacoll.kernels.landau_drift import kernel as _drift_kernel
+from plasmacoll.kernels.landau_drift_pairs import kernel as _drift_pairs_kernel
 from plasmacoll.kernels.landau_score import kernel as _score_kernel
+from plasmacoll.kernels.landau_score_pairs import kernel as _score_pairs_kernel
 
 __all__ = [
     "ACCELERATION",
+    "CELLS_PER_THREAD",
     "HALVINGS",
     "SCHEMES",
     "SELF_FLOOR",
@@ -109,6 +120,10 @@ HALVINGS = 6
 #: Iterations without a new smallest change after which a fixed-point iteration is
 #: taken to stall, and its cells take half steps.
 STALL = 10
+
+#: Cells per OpenMP thread from which the CPU kernels share the cells among the
+#: threads and evaluate each pair once, instead of one marker per thread.
+CELLS_PER_THREAD = 2
 
 #: Silverman's factor of the Gaussian width in three dimensions, ``(4 / 5)^(1 / 7)``.
 SILVERMAN = 0.8 ** (1.0 / 7.0)
@@ -226,6 +241,24 @@ def self_weights(
     return xp.clip(fraction * (counts - 1.0) * ratio**1.5, SELF_FLOOR, 1.0)
 
 
+def _threads() -> int:
+    """Return the OpenMP threads of the CPU kernels (``OMP_NUM_THREADS`` or the cores)."""
+    given = os.environ.get("OMP_NUM_THREADS", "").split(",")[0].strip()
+    return int(given) if given.isdigit() and int(given) > 0 else (os.cpu_count() or 1)
+
+
+def _pairwise(cells: CellMarkers) -> bool:
+    """Return whether the pair kernels run: CPU arrays and enough cells for the threads.
+
+    They evaluate each pair of a cell once, with the threads sharing the cells; with
+    fewer cells, and on the GPU, one thread per marker evaluates every pair twice.
+    """
+    return (
+        isinstance(cells.velocities, np.ndarray)
+        and cells.num_cells >= CELLS_PER_THREAD * _threads()
+    )
+
+
 def _density(
     cells: CellMarkers, velocities: Array, inv_two_eps2: Array, self_weight: Array
 ) -> Array:
@@ -234,16 +267,27 @@ def _density(
     The marker's own Gaussian counts with ``self_weight`` (per cell) of its weight.
     """
     density = xp.empty(cells.weights.shape[0])
-    _run(
-        _density_kernel,
-        [density],
-        cells.keys,
-        cells.cell_start,
-        velocities,
-        cells.weights,
-        inv_two_eps2,
-        density,
-    )
+    if _pairwise(cells):
+        _run(
+            _density_pairs_kernel,
+            [density],
+            cells.cell_start,
+            velocities,
+            cells.weights,
+            inv_two_eps2,
+            density,
+        )
+    else:
+        _run(
+            _density_kernel,
+            [density],
+            cells.keys,
+            cells.cell_start,
+            velocities,
+            cells.weights,
+            inv_two_eps2,
+            density,
+        )
     return density - (1.0 - self_weight[cells.keys]) * cells.weights
 
 
@@ -252,17 +296,29 @@ def _score(
 ) -> Array:
     """Return the score ``G`` of every marker at ``velocities``, ``(3, N)``."""
     score = xp.empty((3, cells.weights.shape[0]))
-    _run(
-        _score_kernel,
-        [score],
-        cells.keys,
-        cells.cell_start,
-        velocities,
-        cells.weights,
-        inv_two_eps2,
-        density,
-        score,
-    )
+    if _pairwise(cells):
+        _run(
+            _score_pairs_kernel,
+            [score],
+            cells.cell_start,
+            velocities,
+            cells.weights,
+            inv_two_eps2,
+            density,
+            score,
+        )
+    else:
+        _run(
+            _score_kernel,
+            [score],
+            cells.keys,
+            cells.cell_start,
+            velocities,
+            cells.weights,
+            inv_two_eps2,
+            density,
+            score,
+        )
     return score
 
 
@@ -291,6 +347,51 @@ def _drift(
         drift,
     )
     return drift
+
+
+def _drifts(
+    species: Sequence[CellMarkers],
+    pairs: Sequence[tuple[int, int]],
+    velocities: Sequence[Array],
+    scaled: Sequence[Array],
+    soft: dict[tuple[int, int], Array],
+) -> dict[tuple[int, int], Array]:
+    """Return the drift of every pair ``(i, j)`` of ``pairs``, ``(3, N_i)``.
+
+    With the pair kernels (`_pairwise`), ``(i, j)`` and ``(j, i)`` come from one
+    evaluation of each pair of markers.
+    """
+    out: dict[tuple[int, int], Array] = {}
+    for i, j in pairs:
+        if (i, j) in out:
+            continue
+        a, b = species[i], species[j]
+        if _pairwise(a) and (i == j or (j, i) in pairs):
+            drift_a = xp.empty((3, a.weights.shape[0]))
+            drift_b = drift_a if i == j else xp.empty((3, b.weights.shape[0]))
+            _run(
+                _drift_pairs_kernel,
+                [drift_a, drift_b],
+                a.cell_start,
+                b.cell_start,
+                velocities[i],
+                velocities[j],
+                a.weights,
+                b.weights,
+                scaled[i],
+                scaled[j],
+                soft[i, j],
+                int(i == j),
+                drift_a,
+                drift_b,
+            )
+            out[i, j] = drift_a
+            out[j, i] = drift_b
+        else:
+            out[i, j] = _drift(
+                a, b, velocities[i], velocities[j], scaled[i], scaled[j], soft[i, j]
+            )
+    return out
 
 
 def _entropy(cells: CellMarkers, density: Array) -> Array:
@@ -484,18 +585,10 @@ def _implicit(
         """Return ``start`` moved by ``dt`` at the rate of ``velocities``."""
         scaled = [g / s.mass for g, s in zip(score, species, strict=True)]
         moved = [v.copy() for v in start]
+        drifts = _drifts(species, pairs, velocities, scaled, soft)
         for i, j in pairs:
             a = species[i]
-            drift = _drift(
-                a,
-                species[j],
-                velocities[i],
-                velocities[j],
-                scaled[i],
-                scaled[j],
-                soft[i, j],
-            )
-            moved[i] -= (dt / a.mass) * coef[a.keys] * drift
+            moved[i] -= (dt / a.mass) * coef[a.keys] * drifts[i, j]
         return moved
 
     start = [s.velocities.copy() for s in species]
