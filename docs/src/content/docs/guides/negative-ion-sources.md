@@ -20,8 +20,38 @@ ion source (the test-particle model of Wünderlich et al.):
 | `rot_h2` | H⁺ + H₂(J=0) → H⁺ + H₂(J=2)        | `excitation`      | lab            |
 | `vib_h2` | H⁺ + H₂(v=0) → H⁺ + H₂(v>0)        | `excitation`      | lab            |
 
-The function supplies the process definitions, not the cross sections. The model's sources are
-Krstić and Schultz for H⁺ + H₂ and Janev et al. for H⁺ + H (see also AMJUEL/HYDHEL). The
+The function supplies the process definitions; `proton_hydrogen_cross_sections(distribution)`
+gives four of the tables from shipped, sourced data:
+- `mt_h2`: the quantal momentum transfer of P. S. Krstić and D. R. Schultz, IAEA APID vol. 8
+  (1998) ([openly available](https://www-pub.iaea.org/MTCD/Publications/PDF/Pub23vol8_web.pdf)),
+  0.1 to 100 eV in the centre of mass (`plasmacoll.krstic_schultz`);
+- `cx_h`: their H⁺ + H spin exchange up to 200 eV lab, the fit of Janev and Smith (1993) above;
+- `mt_h`: their H⁺ + H momentum transfer less twice the spin exchange (at least zero);
+- `cx_h2`: the H⁺ + H₂(v) fits of Janev, Reiter and Samm, weighted with the vibrational population
+  (5000 K by default).
+
+The rotational and vibrational excitation stay inputs:
+
+```python
+from plasmacoll import CrossSection
+from plasmacoll.hydrogen import (
+    proton_hydrogen_cross_sections,
+    proton_hydrogen_processes,
+)
+
+tables = proton_hydrogen_cross_sections()
+tables["rot_h2"] = CrossSection.from_table("rot_h2.dat")
+tables["vib_h2"] = CrossSection.from_table("vib_h2.dat")
+processes = proton_hydrogen_processes(tables, h2_ion="H2+")
+```
+
+For H⁺ + H the nuclei are indistinguishable, so Krstić and Schultz's momentum transfer contains
+the resonant charge exchange: it is twice their spin exchange within 5 %. The backscatter of
+`cx_h` carries momentum transfer 2σ, so `mt_h` keeps only the rest, and the set's momentum
+transfer, `mt_h + 2 cx_h`, is theirs within 5 % (a test checks it). Their spin exchange agrees
+with Janev and Smith's fit within 15 % from 5 to 100 eV. The published fits (`krstic_schultz_fit`)
+follow the tables within 2 to 10 % from 0.5 to 50 eV and keep their end values outside 0.1 to
+100 eV, where they would turn negative; the tables themselves are used, interpolated in log-log. The
 rotational (0.0453 eV) and vibrational (0.516 eV) thresholds replace those of the tables. With
 `h2_ion="H2+"` the charge exchange with H₂ creates H₂⁺ ions. Otherwise it only removes the proton.
 
@@ -158,6 +188,38 @@ the Maxwellian rate coefficients against HYDHEL's rate fits. Two points to know:
 eqs. (63) and (71) against E_CM while HYDHEL, with the same coefficients, uses an energy scale of
 1 u (twice E_CM), and the prefactor of the attachment rate formula, eq. (125), is 2.95 times
 that of the Maxwellian average of eq. (124), so rates are computed from the cross sections.
+
+The hydrogen ions and the recombination of H⁺ come from the same report:
+
+| Function                                       | Reaction                              | Report                     |
+| ---------------------------------------------- | ------------------------------------- | -------------------------- |
+| `proton_h2_charge_exchange_fit(v)`             | H⁺ + H₂(v) → H + H₂⁺, v = 0..14       | eqs. (144)–(147), table 31 |
+| `h2plus_dissociative_recombination_fit()`      | e + H₂⁺ → H(1s) + H(n ≥ 2), total     | eq. (185)                  |
+| `h2plus_dissociative_recombination_fit(v)`     | the same from H₂⁺(v), v = 0..18       | eq. (186), table 38        |
+| `h3plus_dissociative_recombination_fit()`      | e + H₃⁺(v=0) → H₂ + H, 3H             | eqs. (230), (231)          |
+| `hydrogen_atom_vibrational_excitation_fit(v)` | H + H₂(0) → H + H₂(v′), v′ = 1..5      | eqs. (161), (162), table 34|
+| `atomic_hydrogen.radiative_recombination_rate` | e + H⁺ → H(n) + hν, Maxwellian rate   | eqs. (21), (22)            |
+| `atomic_hydrogen.three_body_recombination_rate`| e + H⁺ + e → H(n) + e, Maxwellian rate| eq. (25)                   |
+
+```python
+from plasmacoll.atomic_hydrogen import radiative_recombination_rate
+from plasmacoll.janev import (
+    h2plus_dissociative_recombination_fit,
+    proton_h2_charge_exchange_fit,
+)
+
+proton_h2_charge_exchange_fit(6)(1.0)  # m^2 at 1 eV, exothermic for v >= 4
+recombination = h2plus_dissociative_recombination_fit().cross_section(10.0)
+radiative_recombination_rate("1s", 2.0)  # m^3/s at T_e = 2 eV
+```
+
+The total of eq. (185) is the measured cross section, for the population of H₂⁺(v) that
+electron impact on H₂(v=0) forms (table 25, `H2PLUS_ELECTRON_IMPACT_POPULATIONS`); the
+levels of eq. (186) average to it within 2 % below 0.3 eV. Two points to know: the H₃⁺ fit
+gives a thermal rate of 3.8e-8 cm³/s at 300 K, below the 1–2e-7 cm³/s the report's text
+quotes for the storage rings; and eq. (25) prints the Saha factor of the three-body rate as
+n²a₀³(πRy/T)^{3/2}, 8 times less than the n²(h²/2πm_eT)^{3/2} of detailed balance, which
+`three_body_recombination_rate` uses, with the ionization rate of Vriens and Smeets.
 
 The report leaves out elastic collisions. `plasmacoll.hydrogen_elastic` has them for e + H and
 e + H₂: the closed-form fits of R. M. Park et al., "Anisotropic angular scattering models of
