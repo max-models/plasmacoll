@@ -353,7 +353,9 @@ def test_hydrogen_atom_vibrational_excitation_against_the_report() -> None:
                 / (e ** b[3] * (1 + b[4] * e ** b[5]))
             )
             low = (
-                0.0 if a is None else a[0] / e ** a[1] * (1 - (e0 / e) ** a[2]) ** a[3]
+                0.0
+                if a is None or e0 is None
+                else a[0] / e ** a[1] * (1 - (e0 / e) ** a[2]) ** a[3]
             )
             assert float(hydrogen_atom_vibrational_excitation_fit(level)(e)) == near(
                 (low + high) * 1e-20
