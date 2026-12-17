@@ -993,26 +993,33 @@ class MonteCarloCollisions:
         species: str,
         process: CollisionProcess,
         num: int,
+        velocity: Array,
         neutral_velocities: Array,
-        speed: Array,
         add_optional: Any,
     ) -> None:
         """Make the fragments of a dissociative recombination, back to back.
 
-        The fragments share ``1/2 mu g^2 + energy_release`` in the frame of
-        the ion (the electron's momentum, O(sqrt(m_e/M)), is dropped). A
-        fragment without a species still takes its share of the momentum: its
-        mass is the ion's less the other fragment's.
+        The fragments keep the momentum ``m v + M w`` of the electron and the ion
+        and their kinetic energy plus ``energy_release``: their centre of mass
+        moves at ``V = (m v + M w) / (m_1 + m_2)``, and about it they share
+        ``E = 1/2 m v^2 + 1/2 M w^2 + Q - 1/2 (m_1 + m_2) V^2`` back to back,
+        isotropic; with ``m_1 + m_2 = M + m`` that is ``1/2 mu g^2 + Q``. A fragment
+        without a species still takes its share of the momentum: its mass is the
+        ion's and the electron's less the other fragment's. Fragment masses that
+        leave a negative ``E`` (much lighter than ``M + m``) get ``E = 0``.
         """
         ion_mass = self._backgrounds[process.background].mass
+        electron_mass = self._masses[species]
+        # the neutral fragments carry the electron's mass: m_1 + m_2 = M + m
+        whole = ion_mass + electron_mass
         products = process.products
         if "fragment" in products:
             first = self._masses[products["fragment"]]
             second = self._masses.get(products.get("partner_fragment", ""), 0.0)
-            second = second or ion_mass - first
+            second = second or whole - first
         elif "partner_fragment" in products:
             second = self._masses[products["partner_fragment"]]
-            first = ion_mass - second
+            first = whole - second
         else:
             return
         if not (first > 0.0 and second > 0.0):
@@ -1020,15 +1027,20 @@ class MonteCarloCollisions:
                 f"the fragments of {process.name!r} need positive masses that the "
                 "ion's mass leaves room for"
             )
-        reduced = self._reduced_mass(species, process)
-        energy = 0.5 * reduced * speed**2 + process.energy_release * ELEMENTARY_CHARGE
-        relative = xp.sqrt(2.0 * energy * (first + second) / (first * second))
-        direction = _isotropic_directions(self._rng, num) * relative[:, None]
         total = first + second
-        add_optional("fragment", neutral_velocities + (second / total) * direction)
-        add_optional(
-            "partner_fragment", neutral_velocities - (first / total) * direction
+        momentum = electron_mass * velocity + ion_mass * neutral_velocities
+        centre = momentum / total
+        energy = (
+            0.5 * electron_mass * xp.sum(velocity**2, axis=1)
+            + 0.5 * ion_mass * xp.sum(neutral_velocities**2, axis=1)
+            + process.energy_release * ELEMENTARY_CHARGE
+            - 0.5 * total * xp.sum(centre**2, axis=1)
         )
+        energy = xp.maximum(energy, 0.0)
+        relative = xp.sqrt(2.0 * energy * total / (first * second))
+        direction = _isotropic_directions(self._rng, num) * relative[:, None]
+        add_optional("fragment", centre + (second / total) * direction)
+        add_optional("partner_fragment", centre - (first / total) * direction)
 
     def _collide_process(
         self,
@@ -1194,7 +1206,7 @@ class MonteCarloCollisions:
         elif kind == "dissociative_recombination":
             removed[marker_indices] = True
             self._dissociate(
-                species, process, num, neutral_velocities, speed, add_optional
+                species, process, num, velocity, neutral_velocities, add_optional
             )
         elif process.is_recombination:
             removed[marker_indices] = True

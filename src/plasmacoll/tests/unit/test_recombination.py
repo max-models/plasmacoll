@@ -140,7 +140,7 @@ def test_recombination_makes_the_neutral_at_the_ion_velocity() -> None:
 
 
 def test_dissociative_fragments_share_the_energy_back_to_back() -> None:
-    """Fragment momentum is the ion's, their energy relative + released."""
+    """Their energy in their centre of mass is the relative energy + the release."""
     release = 2.5
     process = CollisionProcess(
         "dissociative_recombination",
@@ -157,13 +157,58 @@ def test_dissociative_fragments_share_the_energy_back_to_back() -> None:
     first, second = (xp.to_numpy(b.velocities) for b in result.created["H"])
     count = result.diagnostics.counts[process.name]
     assert len(first) == len(second) == count > 0
-    centre = 0.5 * (first + second)  # the sampled ion velocity w
+    centre = 0.5 * (first + second)  # about the ion velocity w
     relative = first - second
     energy = 0.5 * (M_H / 2.0) * np.sum(relative**2, axis=1) / ELEMENTARY_CHARGE
     # sigma constant: the collided electrons are flux-weighted, 2 T = 2 eV on average
     assert np.all(energy >= release * (1.0 - 1e-12))
     assert np.mean(energy) == pytest.approx(release + 2.0, rel=0.03)
     assert np.max(np.sqrt(np.sum(centre**2, axis=1))) < 2.0e4
+
+
+M_D = 2.01410178 * ATOMIC_MASS
+
+
+@pytest.mark.parametrize("release", [0.0, 2.5])
+def test_dissociative_fragments_keep_momentum_and_energy(release: float) -> None:
+    """HD+ -> H + D per event: m v + M w and the kinetic energy plus the release.
+
+    Unequal fragments, so a swapped mass share shows; the neutral fragments carry the
+    electron, m_H + m_D = M + m.
+    """
+    ion_mass = M_H + M_D - M_E
+    process = CollisionProcess(
+        "dissociative_recombination",
+        "ions",
+        CrossSection.constant(1.0e-15),
+        products={"fragment": "H", "partner_fragment": "D"},
+        energy_release=release,
+    )
+    operator = _operator(
+        [process],
+        [NeutralBackground("ions", ION_DENSITY, 0.1, ion_mass)],
+        masses={"D": M_D},
+    )
+    electrons = ParticleArrays.maxwellian(20_000, M_E, 1.0, seed=4)
+    incident = xp.to_numpy(electrons.velocities).copy()
+    result = operator.collide(
+        "e", electrons.positions, electrons.velocities, electrons.weights, 1.0e-9
+    )
+    v = incident[xp.to_numpy(result.removed)]
+    (ions,) = result.recombined["ions"]
+    w = xp.to_numpy(ions.velocities)
+    v_h = xp.to_numpy(result.created["H"][0].velocities)
+    v_d = xp.to_numpy(result.created["D"][0].velocities)
+    assert len(v) == len(w) == len(v_h) == len(v_d) > 100
+    before = M_E * v + ion_mass * w
+    after = M_H * v_h + M_D * v_d
+    scale = np.sum(np.abs(M_E * v) + np.abs(ion_mass * w), axis=1)[:, None]
+    np.testing.assert_allclose((after - before) / scale, 0.0, atol=1e-12)
+    kinetic = 0.5 * M_E * np.sum(v**2, axis=1) + 0.5 * ion_mass * np.sum(w**2, axis=1)
+    gained = 0.5 * M_H * np.sum(v_h**2, axis=1) + 0.5 * M_D * np.sum(v_d**2, axis=1)
+    np.testing.assert_allclose(
+        gained, kinetic + release * ELEMENTARY_CHARGE, rtol=1e-12
+    )
 
 
 def test_one_fragment_recoils_against_the_rest_of_the_ion() -> None:
@@ -185,8 +230,11 @@ def test_one_fragment_recoils_against_the_rest_of_the_ion() -> None:
     )
     (fragments,) = result.created["H"]
     speed = xp.to_numpy(xp.sqrt(xp.sum(fragments.velocities**2, axis=1)))
-    # equal halves of H2: each H takes half of 4 eV (the electron energy is ~0)
-    expected = math.sqrt(2.0 * 2.0 * ELEMENTARY_CHARGE / M_H)
+    # the rest of the ion and the electron recoils: H takes m_2 / (m_1 + m_2) of
+    # 4 eV (the electron energy is ~0)
+    rest = M_H2 + M_E - M_H
+    energy = 4.0 * ELEMENTARY_CHARGE * rest / (M_H + rest)
+    expected = math.sqrt(2.0 * energy / M_H)
     assert np.allclose(speed, expected, rtol=1e-6)
 
 

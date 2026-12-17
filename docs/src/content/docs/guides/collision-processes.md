@@ -28,7 +28,7 @@ isotropically, or with the process's [scattering model](#scattering-models).
 | `beam_ionization`          | $X + B \to X + B^+ + e$      | fast projectile keeps its velocity; ion at $\mathbf w$; electron isotropic about $\mathbf w$, energy of width `sharing_energy` up to $2 m_e g^2$ | `ion`, optional `electron` |
 | `superelastic`             | $e + B^* \to e + B$          | as excitation, with $\tfrac12\mu g^2$ raised by the energy gain `energy_loss`                              | none                                   |
 | `recombination`            | $e + B^+ \to B$              | electron removed; the neutral at $\mathbf w$                                                               | optional `neutral`                     |
-| `dissociative_recombination` | $e + AB^+ \to A + B$       | electron removed; fragments back to back about $\mathbf w$ with $\tfrac12\mu g^2$ + `energy_release`     | optional `fragment`, `partner_fragment` |
+| `dissociative_recombination` | $e + AB^+ \to A + B$       | electron removed; fragments back to back about their centre of mass with $\tfrac12\mu g^2$ + `energy_release` | optional `fragment`, `partner_fragment` |
 | `three_body_recombination` | $e + e + B^+ \to e + B$      | as recombination, at $\nu = n_b n_3 \sigma g$ with the density of the `third_body` background            | optional `neutral`                     |
 
 `products` maps each role to a species name, for example
@@ -175,10 +175,11 @@ between two marker species, see `plasmacoll.reactions`.
 
 - `recombination` (radiative or any two-body effective rate): the optional `neutral` takes the
   ion's velocity; the energy released is radiated and not followed.
-- `dissociative_recombination`: the fragments share $\tfrac12\mu g^2$ plus `energy_release`
-  (the recombination energy less the dissociation energy) back to back in the ion's frame,
-  isotropically. A fragment without a species still takes its share of the momentum, with the
-  ion's mass less the other fragment's.
+- `dissociative_recombination`: the fragments keep the momentum of the electron and the ion,
+  and share $\tfrac12\mu g^2$ plus `energy_release` (the recombination energy less the
+  dissociation energy) back to back in their centre of mass, isotropically. A fragment without
+  a species still takes its share of the momentum, with the mass of the ion and the electron
+  less the other fragment's.
 - `three_body_recombination`: the frequency carries the density of a second background,
   `third_body` (usually the electrons themselves): $\nu = n_b f_b\,n_3 f_3\,\sigma g$ with
   $\sigma$ in m$^5$; a rate coefficient $K$ in m$^6$/s is
