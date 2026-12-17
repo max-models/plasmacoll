@@ -22,10 +22,11 @@ ion source (the test-particle model of Wünderlich et al.):
 
 The function supplies the process definitions; `proton_hydrogen_cross_sections(distribution)`
 gives four of the tables from shipped, sourced data:
-- `mt_h` and `mt_h2`: the quantal momentum transfer of P. S. Krstić and D. R. Schultz, IAEA
-  APID vol. 8 (1998) ([openly available](https://www-pub.iaea.org/MTCD/Publications/PDF/Pub23vol8_web.pdf)),
+- `mt_h2`: the quantal momentum transfer of P. S. Krstić and D. R. Schultz, IAEA APID vol. 8
+  (1998) ([openly available](https://www-pub.iaea.org/MTCD/Publications/PDF/Pub23vol8_web.pdf)),
   0.1 to 100 eV in the centre of mass (`plasmacoll.krstic_schultz`);
-- `cx_h`: Janev and Smith (1993);
+- `cx_h`: their H⁺ + H spin exchange up to 200 eV lab, the fit of Janev and Smith (1993) above;
+- `mt_h`: their H⁺ + H momentum transfer less twice the spin exchange (at least zero);
 - `cx_h2`: the H⁺ + H₂(v) fits of Janev, Reiter and Samm, weighted with the vibrational population
   (5000 K by default).
 
@@ -44,11 +45,13 @@ tables["vib_h2"] = CrossSection.from_table("vib_h2.dat")
 processes = proton_hydrogen_processes(tables, h2_ion="H2+")
 ```
 
-For H⁺ + H the nuclei are indistinguishable, so Krstić and Schultz's momentum transfer includes
-the resonant charge exchange that `cx_h` counts again (the volume puts the error of separating
-them at up to 10 %). Their tabulated spin exchange agrees with Janev and Smith's fit within 15 %
-from 5 to 100 eV. The published fits (`krstic_schultz_fit`) follow the tables within 2 to 10 %
-from 0.5 to 50 eV; the tables themselves are used, interpolated in log-log. The
+For H⁺ + H the nuclei are indistinguishable, so Krstić and Schultz's momentum transfer contains
+the resonant charge exchange: it is twice their spin exchange within 5 %. The backscatter of
+`cx_h` carries momentum transfer 2σ, so `mt_h` keeps only the rest, and the set's momentum
+transfer, `mt_h + 2 cx_h`, is theirs within 5 % (a test checks it). Their spin exchange agrees
+with Janev and Smith's fit within 15 % from 5 to 100 eV. The published fits (`krstic_schultz_fit`)
+follow the tables within 2 to 10 % from 0.5 to 50 eV and keep their end values outside 0.1 to
+100 eV, where they would turn negative; the tables themselves are used, interpolated in log-log. The
 rotational (0.0453 eV) and vibrational (0.516 eV) thresholds replace those of the tables. With
 `h2_ion="H2+"` the charge exchange with H₂ creates H₂⁺ ions. Otherwise it only removes the proton.
 

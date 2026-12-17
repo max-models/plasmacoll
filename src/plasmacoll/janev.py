@@ -879,7 +879,9 @@ def proton_h2_charge_exchange_fit(level: int) -> HydrogenFit:
     The total over the final levels of H2+, against the proton's energy with the
     molecule at rest. Table 31 gives the parameters of eqs. (145a), (145b) for
     v = 0..8 (endothermic up to v = 3, with the lab threshold E_0v); eqs. (146),
-    (147) are the resonant v >= 9. Above 20 to 25 keV all levels approach v = 0.
+    (147) are the resonant v >= 9. Above 20 to 25 keV all levels approach v = 0,
+    the report says; the fits do so within 20 % up to v = 9, while eqs. (146),
+    (147) give 0.77 (v = 10) down to 0.21 (v = 14) of v = 0 at 50 keV.
 
     Args:
         level: The vibrational level v of H2, 0 to 14.
