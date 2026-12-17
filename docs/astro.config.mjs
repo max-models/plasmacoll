@@ -34,6 +34,7 @@ export default defineDocs({
 			'plasmacoll.caesium': 'Caesium',
 			'plasmacoll.fusion': 'Fusion reactions',
 			'plasmacoll.vibrational': 'Vibrational populations',
+			'plasmacoll.vibrational_kinetics': 'Vibrational kinetics',
 			'plasmacoll.population': 'Merging and splitting',
 			'plasmacoll.reactor': 'Zero-dimensional reactor',
 			'plasmacoll.markers': 'Markers',
