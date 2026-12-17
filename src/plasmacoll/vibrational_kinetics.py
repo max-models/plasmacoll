@@ -49,13 +49,49 @@ H2_MASS = 2.01588 * ATOMIC_MASS
 
 Transitions = Mapping[tuple[int, int], float]
 
+#: populations (m^-3) below this count as converged in any case
+_ABSOLUTE = 1.0e-200
+
 
 def _host(values: Any) -> np.ndarray:
     """Return NumPy or CuPy ``values`` as a float array on the host."""
-    return np.asarray(xp.to_numpy(xp.asarray(values, dtype=float)), dtype=float)
+    host = np.asarray(xp.to_numpy(xp.asarray(values, dtype=float)), dtype=float)
+    if not np.all(np.isfinite(host)):
+        raise ValueError("the values must be finite (no NaN or inf)")
+    return host
 
 
-def _check_level(level: int, num_levels: int) -> None:
+def _finite(value: float, name: str) -> float:
+    """Return ``value`` as a float, refusing NaN and inf."""
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite, got {value}")
+    return value
+
+
+def _converged(step: np.ndarray, n: np.ndarray, rtol: float) -> bool:
+    """Whether every component of a Newton step is within ``rtol`` of its own value.
+
+    Per component, not against the total: the sparse levels of a ladder lie many
+    orders below it.
+    """
+    return bool(np.all(np.abs(step) <= rtol * np.abs(n) + _ABSOLUTE))
+
+
+def _solve(matrix: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Solve a Newton system, naming the cause of a singular one."""
+    try:
+        return np.linalg.solve(matrix, right)
+    except np.linalg.LinAlgError:
+        raise ValueError(
+            "the rate equations are singular: some levels are connected to no "
+            "other by any process (or, with a source, nothing removes molecules)"
+        ) from None
+
+
+def _check_level(level: Any, num_levels: int) -> None:
+    if isinstance(level, (bool, np.bool_)) or not isinstance(level, (int, np.integer)):
+        raise ValueError(f"level {level!r} is not an integer")
     if not 0 <= level < num_levels:
         raise ValueError(f"level {level} is not in 0..{num_levels - 1}")
 
@@ -70,7 +106,7 @@ def maxwellian_electron_rates(
     section. The inverses are not included: pass the same temperature as
     ``balance_temperature`` to `VibrationalKinetics.add_electron_impact`.
     """
-    temperature = float(to_unit(temperature, "eV", "temperature"))
+    temperature = _finite(to_unit(temperature, "eV", "temperature"), "temperature")
     if temperature <= 0.0:
         raise ValueError("temperature must be > 0")
     return {
@@ -128,7 +164,8 @@ def ssh_rates(
     scaling of a harmonic oscillator from ``k_{1,0 -> 0,1}``, with an exponential
     factor for the energy defect of an anharmonic one (a fitted parameter). A
     scaling law, not data. Rows ``v = 0`` and columns ``w = num_levels - 1`` are
-    zero.
+    zero. The table holds both directions of every exchange; `add_vv` takes those
+    with ``v - 1 >= w`` and builds their inverses by detailed balance.
     """
     if k10_01 < 0.0:
         raise ValueError("k10_01 must be >= 0")
@@ -184,8 +221,10 @@ class VibrationalKinetics:
         mass: float = H2_MASS,
     ) -> None:
         """Start a ladder without any process."""
-        gas_temperature = float(to_unit(gas_temperature, "eV", "gas_temperature"))
-        mass = float(to_unit(mass, "kg", "mass"))
+        gas_temperature = _finite(
+            to_unit(gas_temperature, "eV", "gas_temperature"), "gas_temperature"
+        )
+        mass = _finite(to_unit(mass, "kg", "mass"), "mass")
         if gas_temperature <= 0.0:
             raise ValueError("gas_temperature must be > 0")
         levels = _host(to_unit(energies, "eV", "energies"))
@@ -212,8 +251,8 @@ class VibrationalKinetics:
 
     def boltzmann(self, temperature: float, total: float = 1.0) -> np.ndarray:
         """Return the Boltzmann populations at ``temperature`` (eV) summing to ``total``."""
-        temperature = float(to_unit(temperature, "eV", "temperature"))
-        total = float(to_unit(total, "m^-3", "total"))
+        temperature = _finite(to_unit(temperature, "eV", "temperature"), "temperature")
+        total = _finite(to_unit(total, "m^-3", "total"), "total")
         if temperature <= 0.0:
             raise ValueError("temperature must be > 0")
         weights = np.exp(-(self.energies - self.energies[0]) / temperature)
@@ -230,15 +269,18 @@ class VibrationalKinetics:
         With ``balance_temperature`` every transition also gets its inverse
         ``k_{u -> v} = k exp(-(E_v - E_u)/T)``.
         """
-        density = float(to_unit(density, "m^-3", "density"))
+        density = _finite(to_unit(density, "m^-3", "density"), "density")
         if balance_temperature is not None:
-            balance_temperature = float(
-                to_unit(balance_temperature, "eV", "balance_temperature")
+            balance_temperature = _finite(
+                to_unit(balance_temperature, "eV", "balance_temperature"),
+                "balance_temperature",
             )
         if density < 0.0:
             raise ValueError("density must be >= 0")
         if balance_temperature is not None and balance_temperature <= 0.0:
             raise ValueError("balance_temperature must be > 0")
+        checked = []
+        # check every entry before adding any, so that a refused call changes nothing
         for (start, end), rate in rates.items():
             _check_level(start, self.num_levels)
             _check_level(end, self.num_levels)
@@ -246,8 +288,11 @@ class VibrationalKinetics:
                 raise ValueError(
                     f"transition {start} -> {end} does not change the level"
                 )
+            rate = _finite(rate, f"the rate of {start} -> {end}")
             if rate < 0.0:
                 raise ValueError(f"the rate of {start} -> {end} is negative")
+            checked.append((int(start), int(end), rate))
+        for start, end, rate in checked:
             self.frequencies[end, start] += density * rate
             if balance_temperature is not None:
                 gap = self.energies[start] - self.energies[end]
@@ -293,7 +338,12 @@ class VibrationalKinetics:
     def add_vv(self, rates: np.ndarray) -> VibrationalKinetics:
         """Add V-V exchange ``(v, w) -> (v-1, w+1)`` with ``rates[v, w]`` (m^3/s).
 
-        The inverses follow from detailed balance at the gas temperature.
+        The exchange ``(v, w) -> (v-1, w+1)`` and its mirror ``(w+1, v-1) -> (w, v)``
+        are one process, run forwards and backwards. The entries with
+        ``v - 1 >= w`` (the quantum moves down the ladder or across a resonance) are
+        the forward rates; the inverses follow from detailed balance at the gas
+        temperature and the other entries, those of a full table as from
+        `ssh_rates`, are not used.
         """
         values = _host(rates)
         size = self.num_levels
@@ -304,6 +354,9 @@ class VibrationalKinetics:
         values = values.copy()
         values[0, :] = 0.0
         values[:, -1] = 0.0
+        # the mirror entries (v - 1 < w) are the inverses built below
+        v, w = np.indices((size, size))
+        values[v - 1 < w] = 0.0
         e = self.energies
         gap = np.zeros((size, size))
         gap[1:, :-1] = (e[1:] - e[:-1])[:, None] - (e[1:] - e[:-1])[None, :]
@@ -323,7 +376,9 @@ class VibrationalKinetics:
         one of ``v = 0`` unused); ``area_per_volume`` is ``A/V`` in m^-1.
         """
         gamma = np.broadcast_to(_host(probability), (self.num_levels,))
-        area_per_volume = float(to_unit(area_per_volume, "m^-1", "area_per_volume"))
+        area_per_volume = _finite(
+            to_unit(area_per_volume, "m^-1", "area_per_volume"), "area_per_volume"
+        )
         if np.any((gamma < 0.0) | (gamma > 1.0)):
             raise ValueError("probability must be in [0, 1]")
         if area_per_volume < 0.0:
@@ -416,11 +471,9 @@ class VibrationalKinetics:
         guess = n.copy()
         for _ in range(max_iterations):
             change, jacobian = self._residual(guess, linear)
-            step = np.linalg.solve(identity - dt * jacobian, n + dt * change - guess)
+            step = _solve(identity - dt * jacobian, n + dt * change - guess)
             guess = guess + step
-            if np.max(np.abs(step)) <= rtol * max(
-                np.abs(guess).sum(), np.finfo(float).tiny
-            ):
+            if _converged(step, guess, rtol):
                 return guess
         return None
 
@@ -445,12 +498,12 @@ class VibrationalKinetics:
                 row = int(np.argmax(n))
                 residual[row] = n.sum() - total
                 jacobian[row, :] = 1.0
-            step = np.linalg.solve(jacobian, -residual)
+            step = _solve(jacobian, -residual)
             scale = max(n.sum(), np.finfo(float).tiny)
             if np.any(n + step < -rtol * scale):
                 return None
             n = np.maximum(n + step, 0.0)
-            if np.max(np.abs(step)) <= rtol * scale:
+            if _converged(step, n, rtol):
                 return n
         return None
 
@@ -473,9 +526,16 @@ class VibrationalKinetics:
         """
         conserving = self._conserving()
         if total_density is not None:
-            total_density = float(to_unit(total_density, "m^-3", "total_density"))
+            total_density = _finite(
+                to_unit(total_density, "m^-3", "total_density"), "total_density"
+            )
         if conserving and total_density is None:
             raise ValueError("without losses and sources, total_density is needed")
+        if not conserving and total_density is not None:
+            raise ValueError(
+                "with losses or sources the steady total follows from them: "
+                "give no total_density"
+            )
         if total_density is not None and total_density <= 0.0:
             raise ValueError("total_density must be > 0")
         if initial is not None:
@@ -527,8 +587,10 @@ class VibrationalKinetics:
         if t.size == 0 or np.any(np.diff(np.concatenate([[0.0], t])) < 0.0):
             raise ValueError("times must be a non-empty increasing sequence from 0")
         n = _host(initial).copy()
-        if n.shape != (self.num_levels,):
-            raise ValueError(f"initial must have {self.num_levels} entries")
+        if n.shape != (self.num_levels,) or np.any(n < 0.0):
+            raise ValueError(
+                f"initial must have {self.num_levels} entries, none negative"
+            )
         linear = self._linear()
         result = np.empty((t.size, self.num_levels))
         previous_time = 0.0

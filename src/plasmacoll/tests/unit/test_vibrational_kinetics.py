@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from types import SimpleNamespace
 
 import cunumpy as xp
@@ -74,6 +75,23 @@ def test_vv_keeps_boltzmann_at_the_gas_temperature() -> None:
     assert np.max(np.abs(change)) < 1e-10 * 1e-20 * TOTAL**2
 
 
+def test_vv_runs_each_exchange_once() -> None:
+    """H2(2) + H2(0) -> 2 H2(1) at the SSH rate, also from a full table.
+
+    The full table holds the exchange and its mirror (1, 1) -> (0, 2); the mirror is
+    the inverse, which the code builds itself, so it must not run twice.
+    """
+    rates = ssh_rates(1e-20, 3)
+    n = np.array([1e20, 0.0, 1e20])
+    expected = 2.0 * rates[2, 0] * n[2] * n[0]  # two H2(1) per exchange
+    full = VibrationalKinetics(GAS, energies=[0.0, 0.5, 1.0]).add_vv(rates)
+    assert full.rate_of_change(n)[1] == pytest.approx(expected, rel=1e-12)
+    only = np.zeros((3, 3))
+    only[2, 0] = rates[2, 0]
+    half = VibrationalKinetics(GAS, energies=[0.0, 0.5, 1.0]).add_vv(only)
+    np.testing.assert_allclose(half.rate_of_change(n), full.rate_of_change(n))
+
+
 def test_vv_alone_keeps_the_number_of_quanta() -> None:
     kinetics = VibrationalKinetics(GAS).add_vv(ssh_rates(1e-20, 15, 0.3))
     initial = kinetics.boltzmann(0.4, TOTAL)
@@ -131,6 +149,33 @@ def test_loss_and_source_set_the_total() -> None:
     assert steady.sum() == pytest.approx(source / loss, rel=1e-10)
     history = kinetics.evolve(np.zeros(15), np.geomspace(1e-9, 1.0, 120))
     assert history[-1].sum() == pytest.approx(source / loss, rel=1e-6)
+
+
+def test_a_far_guess_with_loss_balances_every_level() -> None:
+    """The Newton stop is per level: the sparse top levels converge too."""
+    kinetics = _full_ladder().add_loss(1e3).add_source([1e23] + [0.0] * 14)
+    top = np.zeros(15)
+    top[-1] = 1e17
+    steady = kinetics.steady_state(initial=top)
+    outflow = -np.diag(kinetics._linear()) * steady
+    np.testing.assert_allclose(
+        kinetics.rate_of_change(steady) / outflow, 0.0, atol=1e-10
+    )
+    with pytest.raises(ValueError, match="give no total_density"):
+        kinetics.steady_state(5e19)
+
+
+def test_unconnected_levels_are_named() -> None:
+    kinetics = VibrationalKinetics(GAS).add_transitions({(0, 1): 1.0}, 1.0, GAS)
+    with pytest.raises(ValueError, match="connected to no other"):
+        kinetics.steady_state(TOTAL)
+
+
+def test_a_refused_call_changes_nothing() -> None:
+    kinetics = VibrationalKinetics(GAS)
+    with pytest.raises(ValueError, match="negative"):
+        kinetics.add_transitions({(1, 0): 1.0, (2, 1): -1.0})
+    assert not np.any(kinetics.frequencies)
 
 
 def test_backward_euler_is_first_order() -> None:
@@ -231,6 +276,10 @@ def test_evolve_rejects_bad_input() -> None:
         kinetics.evolve(np.ones(15), [1.0, 0.5])
     with pytest.raises(ValueError, match="15 entries"):
         kinetics.evolve(np.ones(3), [1.0])
+    with pytest.raises(ValueError, match="none negative"):
+        kinetics.evolve(-np.ones(15), [1.0])
+    with pytest.raises(ValueError, match="finite"):
+        kinetics.evolve(np.full(15, np.nan), [1.0])
     with pytest.raises(RuntimeError, match="no convergence"):
         kinetics.evolve(
             kinetics.boltzmann(2.0, TOTAL), [1.0], rtol=0.0, max_iterations=1
@@ -265,8 +314,38 @@ def test_evolve_rejects_bad_input() -> None:
         (lambda: landau_teller_rates(-1.0), "k10"),
         (lambda: ssh_rates(-1.0), "k10_01"),
         (lambda: maxwellian_electron_rates({}, 0.0), "temperature"),
+        (lambda: VibrationalKinetics(math.nan), "finite"),
+        (lambda: VibrationalKinetics(GAS, mass=math.inf), "finite"),
+        (
+            lambda: VibrationalKinetics(GAS).add_transitions({(1, 0): math.nan}),
+            "finite",
+        ),
+        (
+            lambda: VibrationalKinetics(GAS).add_transitions({(1, 0): 1.0}, math.inf),
+            "finite",
+        ),
+        (lambda: VibrationalKinetics(GAS).add_transitions({(True, 0): 1.0}), "integer"),
+        (lambda: VibrationalKinetics(GAS).add_transitions({(1.5, 0): 1.0}), "integer"),
+        (lambda: VibrationalKinetics(GAS).add_wall(math.nan, 1.0), "finite"),
+        (lambda: VibrationalKinetics(GAS).add_wall(0.1, math.nan), "finite"),
+        (lambda: VibrationalKinetics(GAS).add_loss(math.nan), "finite"),
+        (lambda: VibrationalKinetics(GAS).boltzmann(math.nan), "finite"),
     ],
 )
 def test_rejects_bad_input(call, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         call()
+
+
+GUIDE = (
+    Path(__file__).resolve().parents[4]
+    / "docs/src/content/docs/guides/negative-ion-sources.md"
+)
+
+
+@pytest.mark.skipif(not GUIDE.exists(), reason="the docs are not in this checkout")
+def test_the_guide_example_runs() -> None:
+    """The code of the guide's "Vibrational kinetics" section runs and checks itself."""
+    section = GUIDE.read_text().split("## Vibrational kinetics", 1)[1]
+    code = section.split("```python", 1)[1].split("```", 1)[0]
+    exec(compile(code, str(GUIDE), "exec"), {})  # noqa: S102

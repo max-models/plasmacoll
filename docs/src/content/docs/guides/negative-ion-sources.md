@@ -59,7 +59,6 @@ The level-resolved attachment cross sections of Janev, Reiter and Samm are in
 [The negative-ion example](/plasmacoll/examples/05-hydrogen-negative-ions/) runs the pipeline with synthetic
 levels.
 
-
 ## Vibrational kinetics
 
 `plasmacoll.vibrational_kinetics` solves the rate equations of the 15 levels of H₂(X):
@@ -114,10 +113,11 @@ kinetics.add_wall(0.1, area_per_volume=100.0)
 steady = kinetics.steady_state(total_density=1e20)
 history = kinetics.evolve(kinetics.boltzmann(gas, 1e20), np.geomspace(1e-9, 10.0, 100))
 print(steady / steady.sum())
-print(np.max(np.abs(history[-1] - steady)) / steady.sum())
+assert np.max(np.abs(history[-1] - steady)) < 1e-8 * steady.sum()
 ```
 
 The steady populations can replace the prescribed ones in `CrossSection.vibrational_mixture`.
+
 ## Hydrogen cross sections
 
 `plasmacoll.janev` implements the analytic fits of R. K. Janev, D. Reiter and U. Samm,
