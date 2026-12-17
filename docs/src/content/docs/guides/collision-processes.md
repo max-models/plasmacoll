@@ -128,9 +128,9 @@ from plasmacoll import (
 from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS
 
 m_ar = 39.948 * ATOMIC_MASS
-# a synthetic 4s excitation (not data): 11.55 eV threshold, 1e-21 m^2 above 13 eV
+# a synthetic 4s excitation (not data): 11.55 eV threshold, 1e-20 m^2 above 13 eV
 sigma_4s = CrossSection(
-    energy=[11.55, 13.0, 100.0], sigma=[0.0, 1e-21, 1e-21], threshold=11.55
+    energy=[11.55, 13.0, 100.0], sigma=[0.0, 1e-20, 1e-20], threshold=11.55
 )
 excitation = CollisionProcess(
     "excitation", "Ar", sigma_4s, upper_state="Ar*", statistical_weight_ratio=5.0
@@ -140,14 +140,14 @@ collisions = MonteCarloCollisions(
     {"e": ELECTRON_MASS},
     [
         NeutralBackground("Ar", 3e20, 0.026, m_ar),
-        NeutralBackground("Ar*", 1e19, 0.026, m_ar),
+        NeutralBackground("Ar*", 1e20, 0.026, m_ar),
     ],
     {"e": [elastic, excitation]},
     seed=0,
 )
 electrons = ParticleArrays.maxwellian(100_000, ELECTRON_MASS, 3.0, seed=1)
 result = collisions.collide(
-    "e", electrons.positions, electrons.velocities, electrons.weights, 1e-9
+    "e", electrons.positions, electrons.velocities, electrons.weights, 2e-10
 )
 print(result.diagnostics.counts)
 excited = result.excited[
