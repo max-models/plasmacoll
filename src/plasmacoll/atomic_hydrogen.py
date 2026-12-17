@@ -731,7 +731,7 @@ def radiative_recombination_rate(
     t = np.asarray(to_array(temperature, "eV", "temperature"), dtype=float)
     if level in (1, 2):
         names = ("1s",) if level == 1 else ("2s", "2p")
-        return sum(radiative_recombination_rate(name, t) for name in names)
+        return np.sum([radiative_recombination_rate(name, t) for name in names], axis=0)
     if isinstance(level, str):
         if level not in _RADIATIVE_1S_2S_2P:
             raise ValueError(f"level must be 1s, 2s, 2p or an integer, not {level!r}")
