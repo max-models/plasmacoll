@@ -6,8 +6,13 @@ same arguments. :mod:`plasmacoll.landau` calls it.
 """
 
 # mypy: ignore-errors
+# Vectorised exp and sums: the Landau sums are the cost of the operator, and their
+# rounding stays within the tolerance of the implicit step.
+# cunumpy: flags -O3 -ffast-math
 
 from math import exp
+
+from numpy import empty
 
 
 def _density_cell(
@@ -20,23 +25,27 @@ def _density_cell(
 ) -> None:
     """Write the Gaussian sums of the markers ``first`` to ``last - 1``, one cell.
 
-    A function per cell, so that its variables are private to an OpenMP thread.
+    The Gaussians of a marker with those after it go to ``gauss`` first, so that both
+    the sum and the update of the others are simple loops the compiler vectorises. A
+    function per cell, so that its variables are private to an OpenMP thread.
     """
+    gauss = empty(last - first)
     for p in range(first, last):
         density[p] = weights[p]
     for p in range(first, last):
         vx = velocities[0, p]
         vy = velocities[1, p]
         vz = velocities[2, p]
-        wp = weights[p]
-        total = 0.0
         for q in range(p + 1, last):
             ux = vx - velocities[0, q]
             uy = vy - velocities[1, q]
             uz = vz - velocities[2, q]
-            gauss = exp(-a * (ux * ux + uy * uy + uz * uz))
-            total += weights[q] * gauss
-            density[q] += wp * gauss
+            gauss[q - first] = exp(-a * (ux * ux + uy * uy + uz * uz))
+        wp = weights[p]
+        total = 0.0
+        for q in range(p + 1, last):
+            total += weights[q] * gauss[q - first]
+            density[q] += wp * gauss[q - first]
         density[p] += total
 
 

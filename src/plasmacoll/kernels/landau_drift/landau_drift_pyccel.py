@@ -6,6 +6,9 @@ file as plain Python, all with the same arguments. :mod:`plasmacoll.landau` call
 """
 
 # mypy: ignore-errors
+# Vectorised exp and sums: the Landau sums are the cost of the operator, and their
+# rounding stays within the tolerance of the implicit step.
+# cunumpy: flags -O3 -ffast-math
 
 from math import sqrt
 

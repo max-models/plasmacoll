@@ -20,7 +20,10 @@ default) bounds the pull between markers close in velocity, which would otherwis
 the implicit step; it changes the rates by less than 0.1 %. The pair sums are direct, O(N^2) per cell;
 on the CPU with at least `CELLS_PER_THREAD` cells per OpenMP thread, the threads share the
 cells and each pair is evaluated once (about 1.6 times faster), else one thread per marker
-evaluates every pair twice.
+evaluates every pair twice. The Landau kernels build with ``-O3 -ffast-math`` (a
+``# cunumpy: flags`` line in their source): vectorised ``exp`` and sums,
+about 2 times faster again; ``PLASMACOLL_FLAGS=-march=native`` adds AVX for the machine at
+hand.
 
 Three time steps (``scheme``):
 

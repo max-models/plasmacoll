@@ -6,8 +6,13 @@ same arguments. :mod:`plasmacoll.landau` calls it.
 """
 
 # mypy: ignore-errors
+# Vectorised exp and sums: the Landau sums are the cost of the operator, and their
+# rounding stays within the tolerance of the implicit step.
+# cunumpy: flags -O3 -ffast-math
 
 from math import exp
+
+from numpy import empty
 
 
 def _score_cell(
@@ -21,9 +26,14 @@ def _score_cell(
 ) -> None:
     """Write the scores of the markers ``first`` to ``last - 1``, one cell.
 
-    The term of a pair is antisymmetric in ``u = v_p - v_q``. A function per cell, so
-    that its variables are private to an OpenMP thread.
+    The term of a pair is antisymmetric in ``u = v_p - v_q``. The terms of a marker
+    with those after it go to buffers first, so that the sum and the update of the
+    others are simple loops the compiler vectorises. A function per cell, so that its
+    variables are private to an OpenMP thread.
     """
+    tx = empty(last - first)
+    ty = empty(last - first)
+    tz = empty(last - first)
     for p in range(first, last):
         score[0, p] = 0.0
         score[1, p] = 0.0
@@ -32,11 +42,7 @@ def _score_cell(
         vx = velocities[0, p]
         vy = velocities[1, p]
         vz = velocities[2, p]
-        wp = weights[p]
         inv_fp = 1.0 / density[p]
-        gx = 0.0
-        gy = 0.0
-        gz = 0.0
         for q in range(p + 1, last):
             ux = vx - velocities[0, q]
             uy = vy - velocities[1, q]
@@ -47,15 +53,20 @@ def _score_cell(
                 * exp(-a * (ux * ux + uy * uy + uz * uz))
                 * (inv_fp + 1.0 / density[q])
             )
-            tx = factor * ux
-            ty = factor * uy
-            tz = factor * uz
-            gx += weights[q] * tx
-            gy += weights[q] * ty
-            gz += weights[q] * tz
-            score[0, q] -= wp * tx
-            score[1, q] -= wp * ty
-            score[2, q] -= wp * tz
+            tx[q - first] = factor * ux
+            ty[q - first] = factor * uy
+            tz[q - first] = factor * uz
+        wp = weights[p]
+        gx = 0.0
+        gy = 0.0
+        gz = 0.0
+        for q in range(p + 1, last):
+            gx += weights[q] * tx[q - first]
+            gy += weights[q] * ty[q - first]
+            gz += weights[q] * tz[q - first]
+            score[0, q] -= wp * tx[q - first]
+            score[1, q] -= wp * ty[q - first]
+            score[2, q] -= wp * tz[q - first]
         score[0, p] += gx
         score[1, p] += gy
         score[2, p] += gz

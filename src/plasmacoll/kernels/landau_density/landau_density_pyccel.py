@@ -7,6 +7,9 @@ arguments. :mod:`plasmacoll.landau` calls it.
 """
 
 # mypy: ignore-errors
+# Vectorised exp and sums: the Landau sums are the cost of the operator, and their
+# rounding stays within the tolerance of the implicit step.
+# cunumpy: flags -O3 -ffast-math
 
 from math import exp
 
