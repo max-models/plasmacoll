@@ -304,6 +304,21 @@ def _uniform(rng: Any, num: int) -> np.ndarray:
     return np.asarray(xp.to_numpy(rng.random(num)), dtype=float)
 
 
+def _all_pairs(
+    a: _Side, b: _Side, same: bool, cells: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Every pair of the given cells: rows of ``a`` and of ``b``, once each."""
+    firsts, seconds = [], []
+    for cell in cells:
+        rows_a = np.arange(int(a.start[cell]), int(a.start[cell + 1]))
+        rows_b = np.arange(int(b.start[cell]), int(b.start[cell + 1]))
+        grid_a, grid_b = np.meshgrid(rows_a, rows_b, indexing="ij")
+        keep = grid_a < grid_b if same else np.ones(grid_a.shape, dtype=bool)
+        firsts.append(grid_a[keep])
+        seconds.append(grid_b[keep])
+    return np.concatenate(firsts), np.concatenate(seconds)
+
+
 def _candidates(
     a: _Side,
     b: _Side,
@@ -589,8 +604,15 @@ def react(
     # more candidates than pairs would test some pairs twice: capped, and counted
     excess = expected > pairs
     result.bound_violations = int(np.count_nonzero(excess))
-    expected = np.minimum(expected, pairs)
+    expected = np.where(excess, 0.0, expected)
     first, second = _candidates(ha, hb, same, expected, rng)
+    if np.any(excess):
+        # every pair of a capped cell once, in a random order
+        all_first, all_second = _all_pairs(ha, hb, same, np.flatnonzero(excess))
+        first = np.concatenate([first, all_first])
+        second = np.concatenate([second, all_second])
+        order = np.argsort(_uniform(rng, first.size), kind="stable")
+        first, second = first[order], second[order]
     if first.size == 0:
         return result
 

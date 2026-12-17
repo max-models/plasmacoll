@@ -388,12 +388,19 @@ def test_below_threshold_nothing_reacts() -> None:
 
 
 def test_heavily_reacting_cells_share_markers_in_order() -> None:
-    """Far more candidates than markers: each marker reacts until it has no weight."""
+    """Far more candidates than pairs: each pair of the cell is tested once.
+
+    Every H+ then nearly always finds an H- (a miss has a probability of about 0.5 %
+    over seeds: a capped cell tests each pair once per step); the seed is fixed.
+    """
     n = 50
     rng = np.random.default_rng(19)
     a = _cells(_maxwellian(rng, n, M_H, 1.0), np.full(n, 1e6), 1, M_H)
     b = _cells(_maxwellian(rng, n, M_H, 1.0), np.full(n, 2e6), 1, M_H)
-    result = react(_neutralization(), a, b, 1.0e-5, VOLUME, masses={"H": M_H})
+    result = react(
+        _neutralization(), a, b, 1.0e-5, VOLUME, masses={"H": M_H}, rng=make_rng(0)
+    )
+    assert result.bound_violations == 1  # the cell tests each of its pairs once
     assert result.total == n  # every H+ meets an H- once
     assert np.all(xp.to_numpy(a.weights) == 0.0)
     assert float(np.sum(xp.to_numpy(b.weights))) == pytest.approx(n * 1e6)
