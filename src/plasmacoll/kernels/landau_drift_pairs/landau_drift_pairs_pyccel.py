@@ -6,8 +6,13 @@ same arguments. :mod:`plasmacoll.landau` calls it.
 """
 
 # mypy: ignore-errors
+# Vectorised exp and sums: the Landau sums are the cost of the operator, and their
+# rounding stays within the tolerance of the implicit step.
+# cunumpy: flags -O3 -ffast-math
 
 from math import sqrt
+
+from numpy import empty
 
 
 def _drift_cell(
@@ -30,8 +35,9 @@ def _drift_cell(
 
     The term ``t = Q(u) (g_p - g_q)`` of a pair is odd in the pair: ``p`` gets
     ``w_q t`` and ``q`` gets ``-w_p t``. With ``same`` the species are one and the
-    pairs ``q > p`` of the cell are taken, all written to ``drift_a``. A function per
-    cell, so that its variables are private to an OpenMP thread.
+    pairs ``q > p`` of the cell are taken, all written to ``drift_a``. The terms of a
+    marker go to buffers first, so that the sum and the update of the others are simple
+    loops the compiler vectorises. A function per cell, so that its variables are private to an OpenMP thread.
     """
     for p in range(first_a, last_a):
         drift_a[0, p] = 0.0
@@ -42,6 +48,10 @@ def _drift_cell(
             drift_b[0, q] = 0.0
             drift_b[1, q] = 0.0
             drift_b[2, q] = 0.0
+    count = last_b - first_b
+    tx = empty(count)
+    ty = empty(count)
+    tz = empty(count)
     for p in range(first_a, last_a):
         vx = velocities_a[0, p]
         vy = velocities_a[1, p]
@@ -49,37 +59,42 @@ def _drift_cell(
         gx = score_a[0, p]
         gy = score_a[1, p]
         gz = score_a[2, p]
-        wp = weights_a[p]
-        dx = 0.0
-        dy = 0.0
-        dz = 0.0
         start = p + 1 if same != 0 else first_b
         for q in range(start, last_b):
             ux = vx - velocities_b[0, q]
             uy = vy - velocities_b[1, q]
             uz = vz - velocities_b[2, q]
             u2 = ux * ux + uy * uy + uz * uz
-            if u2 > 0.0:
-                ex = gx - score_b[0, q]
-                ey = gy - score_b[1, q]
-                ez = gz - score_b[2, q]
-                proj = ux * ex + uy * ey + uz * ez
-                soft = u2 + delta2
-                scale = 1.0 / (soft * sqrt(soft))
-                tx = scale * (u2 * ex - proj * ux)
-                ty = scale * (u2 * ey - proj * uy)
-                tz = scale * (u2 * ez - proj * uz)
-                dx += weights_b[q] * tx
-                dy += weights_b[q] * ty
-                dz += weights_b[q] * tz
-                if same != 0:
-                    drift_a[0, q] -= wp * tx
-                    drift_a[1, q] -= wp * ty
-                    drift_a[2, q] -= wp * tz
-                else:
-                    drift_b[0, q] -= wp * tx
-                    drift_b[1, q] -= wp * ty
-                    drift_b[2, q] -= wp * tz
+            ex = gx - score_b[0, q]
+            ey = gy - score_b[1, q]
+            ez = gz - score_b[2, q]
+            proj = ux * ex + uy * ey + uz * ez
+            soft = u2 + delta2
+            # a pair at zero relative velocity (u2 = 0) adds nothing
+            scale = 1.0 / (soft * sqrt(soft)) if u2 > 0.0 else 0.0
+            tx[q - first_b] = scale * (u2 * ex - proj * ux)
+            ty[q - first_b] = scale * (u2 * ey - proj * uy)
+            tz[q - first_b] = scale * (u2 * ez - proj * uz)
+        wp = weights_a[p]
+        dx = 0.0
+        dy = 0.0
+        dz = 0.0
+        if same != 0:
+            for q in range(start, last_b):
+                dx += weights_b[q] * tx[q - first_b]
+                dy += weights_b[q] * ty[q - first_b]
+                dz += weights_b[q] * tz[q - first_b]
+                drift_a[0, q] -= wp * tx[q - first_b]
+                drift_a[1, q] -= wp * ty[q - first_b]
+                drift_a[2, q] -= wp * tz[q - first_b]
+        else:
+            for q in range(start, last_b):
+                dx += weights_b[q] * tx[q - first_b]
+                dy += weights_b[q] * ty[q - first_b]
+                dz += weights_b[q] * tz[q - first_b]
+                drift_b[0, q] -= wp * tx[q - first_b]
+                drift_b[1, q] -= wp * ty[q - first_b]
+                drift_b[2, q] -= wp * tz[q - first_b]
         drift_a[0, p] += dx
         drift_a[1, p] += dy
         drift_a[2, p] += dz
