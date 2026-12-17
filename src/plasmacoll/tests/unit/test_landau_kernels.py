@@ -12,8 +12,11 @@ import numpy as np
 import pytest
 
 from plasmacoll.kernels.landau_density import kernel as DENSITY
+from plasmacoll.kernels.landau_density_pairs import kernel as DENSITY_PAIRS
 from plasmacoll.kernels.landau_drift import kernel as DRIFT
+from plasmacoll.kernels.landau_drift_pairs import kernel as DRIFT_PAIRS
 from plasmacoll.kernels.landau_score import kernel as SCORE
+from plasmacoll.kernels.landau_score_pairs import kernel as SCORE_PAIRS
 from plasmacoll.tests.unit.test_coulomb_kernels import COMPILER, _run, _starts
 
 #: Markers per cell of the two species: empty, single, pairs and larger counts.
@@ -100,6 +103,75 @@ def test_compiled_landau_kernels_match_numpy():
         _kernels(case, "pyccel"), _kernels(case, "numpy"), strict=True
     ):
         np.testing.assert_allclose(compiled, plain, rtol=1e-13, atol=1e-13)
+
+
+def _pair_kernels(case, implementation):
+    """The pair kernels: density, score, intra drift, and the drifts of a by b and b by a."""
+    na, nb = case["va"].shape[1], case["vb"].shape[1]
+    density = np.empty(na)
+    score = np.empty((3, na))
+    intra = np.empty((3, na))
+    inter_a = np.empty((3, na))
+    inter_b = np.empty((3, nb))
+    with xp.kernels.use_host_kernel_implementation(implementation):
+        DENSITY_PAIRS(case["start_a"], case["va"], case["wa"], case["inv"], density)
+        SCORE_PAIRS(
+            case["start_a"], case["va"], case["wa"], case["inv"], density, score
+        )
+        DRIFT_PAIRS(
+            case["start_a"],
+            case["start_a"],
+            case["va"],
+            case["va"],
+            case["wa"],
+            case["wa"],
+            case["ga"],
+            case["ga"],
+            case["soft"],
+            1,
+            intra,
+            intra,
+        )
+        DRIFT_PAIRS(
+            case["start_a"],
+            case["start_b"],
+            case["va"],
+            case["vb"],
+            case["wa"],
+            case["wb"],
+            case["ga"],
+            case["gb"],
+            case["soft"],
+            0,
+            inter_a,
+            inter_b,
+        )
+    return density, score, intra, inter_a, inter_b
+
+
+@pytest.mark.parametrize("implementation", ["pyccel", "numpy"])
+def test_pair_kernels_match_the_per_marker_kernels(implementation):
+    """Each pair once gives the sums of one thread per marker, empty cells included."""
+    case = _case(4)
+    expected = _kernels(case, "pyccel")
+    got = _pair_kernels(case, implementation)
+    keys_b = np.repeat(np.arange(len(COUNTS_B)), COUNTS_B).astype(np.int64)
+    inter_b = np.empty_like(case["vb"])
+    with xp.kernels.use_host_kernel_implementation("pyccel"):
+        DRIFT(
+            keys_b,
+            case["start_a"],
+            case["vb"],
+            case["va"],
+            case["wa"],
+            case["gb"],
+            case["ga"],
+            case["soft"],
+            inter_b,
+        )
+    for value, reference in zip(got, (*expected, inter_b), strict=True):
+        scale = np.max(np.abs(reference))
+        np.testing.assert_allclose(value, reference, rtol=1e-12, atol=1e-13 * scale)
 
 
 def test_drift_is_antisymmetric_in_a_cell_and_orthogonal_to_the_velocities():

@@ -15,6 +15,7 @@ import cunumpy as xp
 import numpy as np
 import pytest
 
+from plasmacoll import landau
 from plasmacoll.constants import (
     ELECTRON_MASS,
     ELEMENTARY_CHARGE,
@@ -579,3 +580,45 @@ def test_only_the_cells_that_do_not_converge_take_half_steps():
     # to the tolerance of the iteration, 1e-10 of the Gaussian width
     np.testing.assert_allclose(both[:, :count], alone, rtol=0, atol=1e-4)
     assert evaluations > evaluations_alone
+
+
+@pytest.mark.parametrize("inter", [False, True])
+def test_the_pair_kernels_step_as_the_per_marker_kernels(monkeypatch, inter):
+    """Sharing the cells among the threads, each pair once: the same step to round-off."""
+    results = []
+    for cells_per_thread in (10**9, 0):
+        monkeypatch.setattr(landau, "CELLS_PER_THREAD", cells_per_thread)
+        rng = np.random.default_rng(3)
+        counts = rng.integers(0, 30, 12)
+        keys = np.repeat(np.arange(12), counts)
+        n = int(counts.sum())
+        electrons = CellMarkers.from_sorted(
+            rng.normal(scale=1e6, size=(3, n)),
+            rng.uniform(0.5, 1.5, n) * 1e14,
+            keys,
+            12,
+            ELECTRON_MASS,
+            -ELEMENTARY_CHARGE,
+        )
+        if inter:
+            ions = CellMarkers.from_sorted(
+                rng.normal(scale=2e4, size=(3, n)),
+                rng.uniform(0.5, 1.5, n) * 1e14,
+                keys,
+                12,
+                40 * PROTON_MASS,
+                ELEMENTARY_CHARGE,
+            )
+            count = collide_inter(
+                electrons, ions, dt=1e-12, cell_volume=1e-6, coulomb_log=10.0
+            )
+            results.append((count, electrons.velocities, ions.velocities))
+        else:
+            count = collide_intra(
+                electrons, dt=1e-11, cell_volume=1e-6, coulomb_log=10.0
+            )
+            results.append((count, electrons.velocities))
+    (count_a, *velocities_a), (count_b, *velocities_b) = results
+    assert count_a == count_b
+    for a, b in zip(velocities_a, velocities_b, strict=True):
+        np.testing.assert_allclose(b, a, rtol=0, atol=1e-10 * np.max(np.abs(a)))

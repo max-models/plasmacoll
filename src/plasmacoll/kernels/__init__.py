@@ -15,7 +15,9 @@ kept under ``PLASMACOLL_KERNEL_CACHE`` (default ``~/.cache/plasmacoll/kernels``;
 The kernels include those of the binary Coulomb collisions (`plasmacoll.coulomb`):
 ``coulomb_collide_intra`` and ``coulomb_collide_inter``, with the pair scattering of
 their CUDA versions in ``coulomb_pair.cuh``; those of the Landau collisions
-(`plasmacoll.landau`): ``landau_density``, ``landau_score`` and ``landau_drift``.
+(`plasmacoll.landau`): ``landau_density``, ``landau_score`` and ``landau_drift``, and
+their pair forms ``landau_density_pairs``, ``landau_score_pairs`` and
+``landau_drift_pairs`` (CPU only).
 """
 
 import cunumpy as xp
