@@ -153,7 +153,7 @@ file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_ref
 `plasmacoll.coulomb` for Coulomb collisions (`picnic/collisions/coulomb.py`),
 `plasmacoll.dsmc` for neutral markers (`picnic/collisions/dsmc.py`), the process
 sets (`argon`, `janev`, `hydrogen_elastic`, `hydrogen_beam_on_h2`), `surfaces`, `decay`
-(`EMI_BF4`), `DynamicProfile`, and `plasmacoll.units` for its parameter files. **carafe**
+(`EMI_BF4`), `DynamicProfile`, and `plasma_params.units` for its parameter files. **carafe**
 (`carafe/reactions.py`) builds reaction rates from `CollisionProcess`, `CrossSection` and
 `RateTable`, takes `ELASTIC_FITS` in `carafe/cr.py`, and uses `constants` and `units`.
 

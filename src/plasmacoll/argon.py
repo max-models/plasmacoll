@@ -35,6 +35,7 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 from methodcard import Rule, method
+from plasma_params.units import to_unit
 
 from plasmacoll._types import PathLikeStr
 from plasmacoll.constants import ATOMIC_MASS
@@ -45,7 +46,6 @@ from plasmacoll.cross_sections import (
     read_lxcat,
 )
 from plasmacoll.process import CollisionProcess
-from plasmacoll.units import to_unit
 
 __all__ = [
     "ARGON_IONIZATION_ENERGY",

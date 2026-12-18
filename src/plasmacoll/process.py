@@ -8,9 +8,9 @@ from dataclasses import dataclass, field
 import cunumpy as xp
 import numpy as np
 from methodcard import method
+from plasma_params.units import convert_units, unit_field
 
 from plasmacoll.cross_sections import CrossSection
-from plasmacoll.units import convert_units, unit_field
 
 __all__ = [
     "ENERGY_FRAMES",

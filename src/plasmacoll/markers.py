@@ -15,10 +15,10 @@ from typing import Any, Protocol, runtime_checkable
 
 import cunumpy as xp
 from methodcard import method
+from plasma_params.units import to_unit
 
 from plasmacoll._types import Array
 from plasmacoll.constants import ELEMENTARY_CHARGE
-from plasmacoll.units import to_unit
 
 __all__ = ["MarkerSet", "ParticleArrays"]
 

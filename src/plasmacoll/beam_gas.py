@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 import cunumpy as xp
 import numpy as np
 from methodcard import method
+from plasma_params.units import convert_units, to_unit, unit_field
 
 from plasmacoll.charge_states import (
     HYDROGEN_CHARGES,
@@ -57,7 +58,6 @@ from plasmacoll.cross_sections import CrossSection
 from plasmacoll.janev import JANEV_FITS
 from plasmacoll.process import CollisionProcess
 from plasmacoll.secondaries import RUDD_H2
-from plasmacoll.units import convert_units, to_unit, unit_field
 
 __all__ = [
     "PLACEHOLDER_RATIOS",

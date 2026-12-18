@@ -42,6 +42,7 @@ from typing import Any
 
 import numpy as np
 from methodcard import Rule, method
+from plasma_params.units import to_unit
 
 from plasmacoll.background import NeutralBackground, Profile
 from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS, ELEMENTARY_CHARGE
@@ -49,7 +50,6 @@ from plasmacoll.cross_sections import CrossSection
 from plasmacoll.mcc import MonteCarloCollisions
 from plasmacoll.metals import LotzSubshell, lotz_cross_section
 from plasmacoll.process import CollisionProcess
-from plasmacoll.units import to_unit
 
 __all__ = [
     "CAESIUM_IONIZATION_ENERGY",

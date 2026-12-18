@@ -19,11 +19,11 @@ import cunumpy as xp
 import numpy as np
 import scope_profiler as sp
 from methodcard import ConvergenceProblem, Rule, method
+from plasma_params.units import to_array, to_unit
 
 from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll._types import Array, PathLikeStr
 from plasmacoll.constants import ELEMENTARY_CHARGE
-from plasmacoll.units import to_array, to_unit
 
 __all__ = [
     "LXCAT_ION_PROCESS_KINDS",

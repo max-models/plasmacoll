@@ -30,11 +30,11 @@ from typing import Any
 import cunumpy as xp
 import numpy as np
 from methodcard import Rule, method
+from plasma_params.units import convert_units, unit_field
 
 from plasmacoll._types import Array
 from plasmacoll.constants import ATOMIC_MASS
 from plasmacoll.markers import MarkerSet
-from plasmacoll.units import convert_units, unit_field
 
 __all__ = ["BMI_I", "EMI_BF4", "EMI_IM", "Decay", "DecayResult", "IonicLiquid"]
 

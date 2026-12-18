@@ -61,6 +61,7 @@ import cunumpy as xp
 import numpy as np
 import scope_profiler as sp
 from methodcard import ConvergenceProblem, method
+from plasma_params.units import to_array, to_unit
 
 from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll._types import Array
@@ -68,9 +69,8 @@ from plasmacoll.background import NeutralBackground
 from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, TOWNSEND
 from plasmacoll.process import CollisionProcess, detailed_balance
 from plasmacoll.rates import RateTable
-from plasmacoll.units import to_array, to_unit
 
-#: The Townsend (1e-21 V m^2), which plasmacoll.units enables in astropy.
+#: The Townsend (1e-21 V m^2), which plasma_params.units enables in astropy.
 _TD = "townsend"
 
 __all__ = [
@@ -954,7 +954,7 @@ def solve_eedf(
     """Return the steady electron energy distribution in a uniform DC field.
 
     ``reduced_field``, ``gas_temperature`` and ``max_energy`` take astropy
-    Quantities (``10 * plasmacoll.units.Td``, ``300 * u.K``), strings
+    Quantities (``10 * plasma_params.units.Td``, ``300 * u.K``), strings
     (``"10 Td"``) or plain numbers in the units below.
 
     Args:

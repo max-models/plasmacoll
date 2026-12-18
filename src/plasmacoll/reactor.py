@@ -19,13 +19,13 @@ import cunumpy as xp
 import numpy as np
 import scope_profiler as sp
 from methodcard import method
+from plasma_params.units import to_unit
 
 from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll.constants import ELEMENTARY_CHARGE
 from plasmacoll.markers import ParticleArrays
 from plasmacoll.mcc import MonteCarloCollisions
 from plasmacoll.population import merge_markers
-from plasmacoll.units import to_unit
 
 __all__ = ["ReactorHistory", "ReactorState", "ZeroDReactor"]
 

@@ -29,11 +29,11 @@ from typing import Any
 
 import numpy as np
 from methodcard import Rule, method
+from plasma_params.units import convert_units, unit_metadata
 
 from plasmacoll._types import Array
 from plasmacoll.constants import ATOMIC_MASS, ELEMENTARY_CHARGE
 from plasmacoll.surfaces import ATOMS, SPUTTER_TARGETS
-from plasmacoll.units import convert_units, unit_metadata
 
 __all__ = [
     "SputterEmission",

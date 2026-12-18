@@ -58,10 +58,10 @@ import math
 
 import numpy as np
 from methodcard import Rule, method
+from plasma_params.units import to_array
 
 from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PLANCK
 from plasmacoll.janev import HydrogenFit
-from plasmacoll.units import to_array
 
 __all__ = [
     "HYDROGEN_RYDBERG",

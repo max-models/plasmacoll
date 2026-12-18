@@ -24,6 +24,7 @@ dependencies = [
   "cunumpy>=0.7.2",
   "methodcard",
   "numpy",
+  "plasma-params",
   # the CPU kernels of the Coulomb collisions: compiled on first use; not in the browser
   # (Pyodide), which has no compiler: the kernels run their NumPy versions there
   "pyccel>2.0; sys_platform!='emscripten'", # todo: Maybe we can remove it from mandatory deps?
@@ -49,7 +50,6 @@ optional-dependencies.docs = [
   "plasma-plots[web]>=0.3.0",
 ]
 optional-dependencies.test = [ "astropy", "methodcard[symbolic]", "pytest", "pytest-cov", "xarray" ]
-optional-dependencies.units = [ "astropy" ]
 optional-dependencies.xarray = [ "xarray" ]
 urls."Source" = "https://github.com/max-models/plasmacoll"
 
@@ -132,5 +132,6 @@ rules = { invalid-argument-type = "ignore" }
 [tool.uv.sources]
 cunumpy = { git = "https://github.com/max-models/cunumpy", branch = "devel" }
 methodcard = { git = "https://github.com/max-models/methodcard", branch = "devel" }
+plasma-params = { git = "https://github.com/max-models/plasma-params", branch = "devel" }
 plasma-plots = { git = "https://github.com/max-models/plasma-plots", branch = "devel" }
 scope-profiler = { git = "https://github.com/max-models/scope-profiler", branch = "devel" }

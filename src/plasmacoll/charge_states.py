@@ -34,11 +34,11 @@ from dataclasses import dataclass, field
 import numpy as np
 import scope_profiler as sp
 from methodcard import Rule, method
+from plasma_params.units import to_array, to_unit
 
 from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.process import CollisionProcess
-from plasmacoll.units import to_array, to_unit
 
 __all__ = ["ChargeStateTransitions", "charge_state_fractions", "stripping_processes"]
 

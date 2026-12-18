@@ -37,11 +37,11 @@ from dataclasses import dataclass
 import cunumpy as xp
 import numpy as np
 from methodcard import ConvergenceProblem, Rule, method
+from plasma_params.units import convert_units, to_array, to_unit, unit_field
 
 from plasmacoll._types import Array
 from plasmacoll.constants import ELECTRON_MASS, PROTON_MASS
 from plasmacoll.cross_sections import CrossSection
-from plasmacoll.units import convert_units, to_array, to_unit, unit_field
 
 __all__ = ["RUDD_H2", "RuddIonization", "RuddShell"]
 
