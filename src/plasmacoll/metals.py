@@ -41,12 +41,12 @@ from dataclasses import dataclass
 
 import numpy as np
 from methodcard import Rule, method
+from plasma_params.units import convert_units, to_unit, unit_field
 
 from plasmacoll._types import Array
 from plasmacoll.constants import ATOMIC_MASS, BOLTZMANN, ELEMENTARY_CHARGE
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.process import CollisionProcess
-from plasmacoll.units import convert_units, to_unit, unit_field
 
 __all__ = [
     "ARGON_VHS",

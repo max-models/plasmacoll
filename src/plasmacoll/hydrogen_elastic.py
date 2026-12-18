@@ -66,10 +66,10 @@ from dataclasses import dataclass
 
 import numpy as np
 from methodcard import Rule, method
+from plasma_params.units import to_unit
 
 from plasmacoll._types import Array
 from plasmacoll.cross_sections import CrossSection
-from plasmacoll.units import to_unit
 
 __all__ = [
     "ELASTIC_FITS",

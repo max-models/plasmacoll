@@ -32,10 +32,10 @@ from typing import Any, Protocol, runtime_checkable
 import cunumpy as xp
 import numpy as np
 from methodcard import ConvergenceProblem, method
+from plasma_params.units import convert_units, to_array, unit_field
 
 from plasmacoll._types import Array
 from plasmacoll.constants import ELEMENTARY_CHARGE
-from plasmacoll.units import convert_units, to_array, unit_field
 
 __all__ = [
     "DensityProfile",

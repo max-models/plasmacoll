@@ -42,12 +42,12 @@ from dataclasses import dataclass
 import numpy as np
 import scope_profiler as sp
 from methodcard import Rule, method
+from plasma_params.units import to_array, to_unit
 
 from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll._types import Array
 from plasmacoll.constants import ATOMIC_MASS, ELEMENTARY_CHARGE
 from plasmacoll.cross_sections import CrossSection
-from plasmacoll.units import to_array, to_unit
 
 __all__ = [
     "BOSCH_HALE_1992",

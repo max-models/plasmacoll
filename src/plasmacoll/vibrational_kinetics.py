@@ -28,11 +28,11 @@ from typing import Any
 import cunumpy as xp
 import numpy as np
 from methodcard import method
+from plasma_params.units import to_unit
 
 from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS, ELEMENTARY_CHARGE
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.rates import rate_coefficient
-from plasmacoll.units import to_unit
 from plasmacoll.vibrational import H2_GROUND_STATE_VIBRATIONAL_ENERGY_EV
 
 __all__ = [

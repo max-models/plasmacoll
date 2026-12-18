@@ -46,6 +46,7 @@ import cunumpy as xp
 import numpy as np
 import scope_profiler as sp
 from methodcard import method
+from plasma_params.units import convert_units, unit_field
 
 from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll._types import Array
@@ -60,7 +61,6 @@ from plasmacoll.mcc import (
     _unit,
 )
 from plasmacoll.process import ENERGY_SHARING, SCATTERING_MODELS
-from plasmacoll.units import convert_units, unit_field
 
 __all__ = [
     "REACTION_KINDS",

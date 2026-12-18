@@ -3215,6 +3215,19 @@ wheels = [
 ]
 
 [[package]]
+name = "plasma-params"
+version = "0.1.0"
+source = { git = "https://github.com/max-models/plasma-params?branch=devel#a32c13a3bb7e8a99d0867e82e081100fc1a0b57e" }
+dependencies = [
+    { name = "astropy", version = "6.1.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "astropy", version = "8.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "sympy" },
+]
+
+[[package]]
 name = "plasma-plots"
 version = "0.3.0"
 source = { git = "https://github.com/max-models/plasma-plots?branch=devel#acf6bee4171bdb04240fe5c89733f890519410b3" }
@@ -3245,6 +3258,7 @@ dependencies = [
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "plasma-params" },
     { name = "pyccel", marker = "sys_platform != 'emscripten'" },
     { name = "scope-profiler" },
 ]
@@ -3294,10 +3308,6 @@ test = [
     { name = "xarray", version = "2025.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-units = [
-    { name = "astropy", version = "6.1.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "astropy", version = "8.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-]
 xarray = [
     { name = "xarray", version = "2025.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "xarray", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -3307,7 +3317,6 @@ xarray = [
 requires-dist = [
     { name = "astropy", marker = "extra == 'docs'" },
     { name = "astropy", marker = "extra == 'test'" },
-    { name = "astropy", marker = "extra == 'units'" },
     { name = "cunumpy", git = "https://github.com/max-models/cunumpy?branch=devel" },
     { name = "griffe", marker = "extra == 'docs'" },
     { name = "ipykernel", marker = "extra == 'docs'" },
@@ -3318,6 +3327,7 @@ requires-dist = [
     { name = "nbclient", marker = "extra == 'docs'", specifier = ">=0.11.0" },
     { name = "nbformat", marker = "extra == 'docs'", specifier = ">=5.11.1" },
     { name = "numpy" },
+    { name = "plasma-params", git = "https://github.com/max-models/plasma-params?branch=devel" },
     { name = "plasma-plots", extras = ["web"], marker = "extra == 'docs'", git = "https://github.com/max-models/plasma-plots?branch=devel" },
     { name = "plasmacoll", extras = ["test", "docs"], marker = "extra == 'dev'" },
     { name = "pre-commit", marker = "extra == 'dev'" },
@@ -3332,7 +3342,7 @@ requires-dist = [
     { name = "xarray", marker = "extra == 'test'" },
     { name = "xarray", marker = "extra == 'xarray'" },
 ]
-provides-extras = ["dev", "docs", "test", "units", "xarray"]
+provides-extras = ["dev", "docs", "test", "xarray"]
 
 [[package]]
 name = "platformdirs"

@@ -45,9 +45,9 @@ from typing import Any, Protocol
 
 import numpy as np
 from methodcard import Rule, method
+from plasma_params.units import convert_units, to_array, unit_field, unit_metadata
 
 from plasmacoll._types import Array
-from plasmacoll.units import convert_units, to_array, unit_field, unit_metadata
 
 __all__ = [
     "ATOMS",

@@ -34,10 +34,10 @@ from dataclasses import dataclass
 
 import cunumpy as xp
 from methodcard import Rule, method
+from plasma_params.units import convert_units, to_unit, unit_field
 
 from plasmacoll._types import Array
 from plasmacoll.constants import kelvin_to_ev
-from plasmacoll.units import convert_units, to_unit, unit_field
 
 __all__ = [
     "H2_GROUND_STATE_VIBRATIONAL_ENERGY_EV",

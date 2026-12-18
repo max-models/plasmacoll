@@ -5,6 +5,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- The units helpers moved to the plasma-params package (`plasma_params.units`); `plasmacoll.units`
+  and the `units` extra are gone.
+
 ### Added
 - `MCCDiagnostics.weights`: the physical events per process of an MCC step, the summed weights
   of the markers that collided, beside the marker `counts`; filled on the fused kernel (CPU and

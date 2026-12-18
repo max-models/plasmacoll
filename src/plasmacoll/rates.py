@@ -27,12 +27,12 @@ import cunumpy as xp
 import numpy as np
 import scope_profiler as sp
 from methodcard import ConvergenceProblem, Rule, method
+from plasma_params.units import to_array, to_unit
 
 from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll._types import Array
 from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE
 from plasmacoll.cross_sections import CrossSection
-from plasmacoll.units import to_array, to_unit
 
 __all__ = ["RateTable", "eedf_rate_coefficient", "rate_coefficient"]
 
