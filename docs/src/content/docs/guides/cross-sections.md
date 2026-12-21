@@ -88,7 +88,7 @@ integrates $k = (2e/m_e)^{1/2}\int \varepsilon\,\sigma(\varepsilon)\,F_0(\vareps
 over the tabulated energy probability function $F_0$ (eV$^{-3/2}$, normalised by
 $\int \varepsilon^{1/2} F_0\,d\varepsilon = 1$), and accepts several distributions at once.
 
-[The rates, weights and targets example](/plasmacoll/examples/21-rates-weights-and-targets/)
+[The rates, weights and targets example](/plasmacoll/examples/21-rates-weights-targets/)
 checks it on an EEPF from `solve_eedf` and on Maxwellians.
 
 ## Maxwell molecules
