@@ -55,6 +55,9 @@ follow the tables within 2 to 10 % from 0.5 to 50 eV and keep their end values o
 rotational (0.0453 eV) and vibrational (0.516 eV) thresholds replace those of the tables. With
 `h2_ion="H2+"` the charge exchange with H₂ creates H₂⁺ ions. Otherwise it only removes the proton.
 
+[The hydrogen and beam example](/plasmacoll/examples/20-hydrogen-and-beam/) runs the process set in the
+Monte Carlo collisions and covers the rest of the shipped hydrogen fits.
+
 ## Vibrationally excited H₂
 
 H⁻ is produced in the volume by dissociative attachment, $e + \mathrm{H_2}(v) \to \mathrm{H^-} +
