@@ -28,6 +28,7 @@ jobs:
       smoke-paths: |
         getting-started/installation/index.html
         getting-started/live-demo/index.html
+        examples/00-setup/index.html
         guides/null-collision-method/index.html
         examples/02-relaxation/index.html
         examples/02-relaxation/1.plotly.json
