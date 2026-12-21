@@ -9,10 +9,17 @@ Python, all with the same arguments. :func:`plasmacoll.dsmc.collide_intra` and
 # mypy: ignore-errors
 
 from math import sqrt
+from typing import TypeVar
+
+#: The element type of the velocities: float32 or float64 storage (the markers'
+#: precision), the arithmetic in float64 for both (every load is converted with ``float``).
+S = TypeVar("S", "float32", "float64")  # noqa: F821 -- Pyccel types
+#: The element type of the weights, likewise.
+W = TypeVar("W", "float32", "float64")  # noqa: F821 -- Pyccel types
 
 
 def _largest_deviation(
-    velocities: "float[:,:]",
+    velocities: "S[:,:]",
     start: int,
     count: int,
     mean_x: float,
@@ -22,21 +29,22 @@ def _largest_deviation(
     """The largest squared distance of the markers ``start`` .. from the mean velocity."""
     largest = 0.0
     for i in range(start, start + count):
-        dx = velocities[0, i] - mean_x
-        dy = velocities[1, i] - mean_y
-        dz = velocities[2, i] - mean_z
+        dx = float(velocities[0, i]) - mean_x
+        dy = float(velocities[1, i]) - mean_y
+        dz = float(velocities[2, i]) - mean_z
         d2 = dx * dx + dy * dy + dz * dz
         if d2 > largest:
             largest = d2
     return largest
 
 
-def _largest_weight(weights: "float[:]", start: int, count: int) -> float:
+def _largest_weight(weights: "W[:]", start: int, count: int) -> float:
     """The largest weight of the markers ``start`` .. ``start + count - 1``."""
     largest = 0.0
     for i in range(start, start + count):
-        if weights[i] > largest:
-            largest = weights[i]
+        weight = float(weights[i])
+        if weight > largest:
+            largest = weight
     return largest
 
 
@@ -44,10 +52,10 @@ def _count_cell(
     cell: int,
     start_a: "int[:]",
     start_b: "int[:]",
-    velocities_a: "float[:,:]",
-    velocities_b: "float[:,:]",
-    weights_a: "float[:]",
-    weights_b: "float[:]",
+    velocities_a: "S[:,:]",
+    velocities_b: "S[:,:]",
+    weights_a: "W[:]",
+    weights_b: "W[:]",
     scale: "float[:]",
     rounding: "float[:]",
     sigma_g_max: "float[:]",
@@ -79,13 +87,13 @@ def _count_cell(
     mean_y = 0.0
     mean_z = 0.0
     for i in range(first_a, first_a + count_a):
-        mean_x += velocities_a[0, i]
-        mean_y += velocities_a[1, i]
-        mean_z += velocities_a[2, i]
+        mean_x += float(velocities_a[0, i])
+        mean_y += float(velocities_a[1, i])
+        mean_z += float(velocities_a[2, i])
     for i in range(first_b, first_b + count_b):
-        mean_x += velocities_b[0, i]
-        mean_y += velocities_b[1, i]
-        mean_z += velocities_b[2, i]
+        mean_x += float(velocities_b[0, i])
+        mean_y += float(velocities_b[1, i])
+        mean_z += float(velocities_b[2, i])
     mean_x /= total
     mean_y /= total
     mean_z /= total
@@ -114,10 +122,10 @@ def _count_cell(
 def dsmc_count(
     start_a: "int[:]",
     start_b: "int[:]",
-    velocities_a: "float[:,:]",
-    velocities_b: "float[:,:]",
-    weights_a: "float[:]",
-    weights_b: "float[:]",
+    velocities_a: "S[:,:]",
+    velocities_b: "S[:,:]",
+    weights_a: "W[:]",
+    weights_b: "W[:]",
     scale: "float[:]",
     rounding: "float[:]",
     sigma_g_max: "float[:]",

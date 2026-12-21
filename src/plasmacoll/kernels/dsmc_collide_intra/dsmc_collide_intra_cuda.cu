@@ -2,15 +2,19 @@
 // dsmc_collide_intra_pyccel.py next to this file is the Pyccel version (CPU),
 // with the same arguments. One thread per cell: the cell's no-time-counter
 // candidates, one after the other.
+// A template over the element types Real of the velocities and Weight of the weights
+// (float or double, the markers' precision, deduced by cunumpy's CudaKernelTemplate);
+// the arithmetic is in double for both.
 #include "cunumpy/array_view.cuh"
 #include "plasmacoll/kernels/dsmc_pair.cuh"
 
-extern "C" __global__
+template <typename Real, typename Weight>
+__global__
 void dsmc_collide_intra(
     Array1D<long long> offsets,
     Array1D<long long> cell_start,
-    Array2D<double> velocities,
-    Array1D<double> weights,
+    Array2D<Real> velocities,
+    Array1D<Weight> weights,
     Array1D<double> sigma_g_max,
     Array1D<double> weight_max,
     Array2D<double> uniforms,

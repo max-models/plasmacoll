@@ -1,6 +1,7 @@
 // The pair arithmetic of the DSMC collisions, shared by the CUDA versions of
 // dsmc_collide_intra and dsmc_collide_inter (the same arithmetic as their Pyccel
-// versions' _sigma_g and _scatter).
+// versions' _sigma_g and _scatter). Real is the element type of the velocities (float
+// or double); the arithmetic is in double.
 #ifndef PLASMACOLL_DSMC_PAIR_CUH
 #define PLASMACOLL_DSMC_PAIR_CUH
 
@@ -9,12 +10,13 @@
 #define PLASMACOLL_DSMC_TWO_PI 6.283185307179586
 
 // sigma(g) g = sigma_coef g^exponent of marker ia of va and ib of vb.
-__device__ __forceinline__ double dsmc_sigma_g(Array2D<double> va, long long ia,
-                                               Array2D<double> vb, long long ib,
+template <typename Real>
+__device__ __forceinline__ double dsmc_sigma_g(Array2D<Real> va, long long ia,
+                                               Array2D<Real> vb, long long ib,
                                                double sigma_coef, double exponent) {
-    const double gx = va(0, ia) - vb(0, ib);
-    const double gy = va(1, ia) - vb(1, ib);
-    const double gz = va(2, ia) - vb(2, ib);
+    const double gx = (double)va(0, ia) - (double)vb(0, ib);
+    const double gy = (double)va(1, ia) - (double)vb(1, ib);
+    const double gz = (double)va(2, ia) - (double)vb(2, ib);
     const double g2 = gx * gx + gy * gy + gz * gz;
     if (g2 <= 0.0) return 0.0;
     return sigma_coef * pow(sqrt(g2), exponent);
@@ -22,13 +24,14 @@ __device__ __forceinline__ double dsmc_sigma_g(Array2D<double> va, long long ia,
 
 // Turn the relative velocity by the VSS angle (cos chi = 2 r_cos^(1/alpha) - 1)
 // at the azimuth 2 pi r_phi, sharing the change in the ratio of the masses.
+template <typename Real>
 __device__ __forceinline__ void dsmc_scatter(
-    Array2D<double> va, long long ia, Array2D<double> vb, long long ib,
+    Array2D<Real> va, long long ia, Array2D<Real> vb, long long ib,
     double mass_a, double mass_b, double alpha, double r_cos, double r_phi,
     bool update_a, bool update_b) {
-    const double ux = va(0, ia) - vb(0, ib);
-    const double uy = va(1, ia) - vb(1, ib);
-    const double uz = va(2, ia) - vb(2, ib);
+    const double ux = (double)va(0, ia) - (double)vb(0, ib);
+    const double uy = (double)va(1, ia) - (double)vb(1, ib);
+    const double uz = (double)va(2, ia) - (double)vb(2, ib);
     const double u2 = ux * ux + uy * uy + uz * uz;
     if (u2 <= 0.0) return;
     const double u = sqrt(u2);
@@ -55,15 +58,15 @@ __device__ __forceinline__ void dsmc_scatter(
     const double total = mass_a + mass_b;
     if (update_a) {
         const double fa = mass_b / total;
-        va(0, ia) += fa * dux;
-        va(1, ia) += fa * duy;
-        va(2, ia) += fa * duz;
+        va(0, ia) = (Real)((double)va(0, ia) + fa * dux);
+        va(1, ia) = (Real)((double)va(1, ia) + fa * duy);
+        va(2, ia) = (Real)((double)va(2, ia) + fa * duz);
     }
     if (update_b) {
         const double fb = mass_a / total;
-        vb(0, ib) -= fb * dux;
-        vb(1, ib) -= fb * duy;
-        vb(2, ib) -= fb * duz;
+        vb(0, ib) = (Real)((double)vb(0, ib) - fb * dux);
+        vb(1, ib) = (Real)((double)vb(1, ib) - fb * duy);
+        vb(2, ib) = (Real)((double)vb(2, ib) - fb * duz);
     }
 }
 
