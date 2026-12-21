@@ -88,6 +88,9 @@ integrates $k = (2e/m_e)^{1/2}\int \varepsilon\,\sigma(\varepsilon)\,F_0(\vareps
 over the tabulated energy probability function $F_0$ (eV$^{-3/2}$, normalised by
 $\int \varepsilon^{1/2} F_0\,d\varepsilon = 1$), and accepts several distributions at once.
 
+[The rates, weights and targets example](/plasmacoll/examples/21-rates-weights-targets/)
+checks it on an EEPF from `solve_eedf` and on Maxwellians.
+
 ## Maxwell molecules
 
 For $\sigma = K/g$ every marker collides at $\nu = nK$, independent of its speed. Moments then
@@ -119,4 +122,6 @@ the secondary electrons, the source terms of a plasma that a fast beam ionizes.
 
 `RUDD_H2` holds the H₂ parameters of the review (Table V, binding energy from Table I(a)); it
 reproduces the review's Table VII of recommended H⁺ + H₂ cross sections to 1 %. For 1 MeV
-deuterons on H₂ the total is 6.3 × 10⁻²¹ m² and the mean secondary energy 37 eV.
+deuterons on H₂ the total is 6.3 × 10⁻²¹ m² and the mean secondary energy 37 eV. [The
+hydrogen and beam example](/plasmacoll/examples/20-hydrogen-and-beam/) plots the differential
+spectrum and checks both numbers.
