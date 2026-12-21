@@ -3,16 +3,20 @@
 // with the same arguments. One thread per cell: the markers of both species in
 // the cell are shuffled, and each marker of the species with more markers there
 // collides with one of the other, whose markers are reused in turn.
+// A template over the element type Real of the velocities (float or double, the
+// markers' precision, deduced by cunumpy's CudaKernelTemplate); the arithmetic is
+// in double for both.
 #include "cunumpy/array_view.cuh"
 #include "plasmacoll/kernels/coulomb_pair.cuh"
 
-extern "C" __global__
+template <typename Real>
+__global__
 void coulomb_collide_inter(
     Array1D<double> coef,
     Array1D<long long> start_a,
     Array1D<long long> start_b,
-    Array2D<double> velocities_a,
-    Array2D<double> velocities_b,
+    Array2D<Real> velocities_a,
+    Array2D<Real> velocities_b,
     Array1D<double> weights_a,
     Array1D<double> weights_b,
     Array1D<long long> order_a,

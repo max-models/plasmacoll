@@ -39,13 +39,15 @@ __device__ __forceinline__ double coulomb_cos_chi(double s, long long method,
     return cos_chi;
 }
 
+// Real: the element type of the velocities (float or double); double arithmetic.
+template <typename Real>
 __device__ __forceinline__ void coulomb_scatter_pair(
-    Array2D<double> va, long long ia, Array2D<double> vb, long long ib,
+    Array2D<Real> va, long long ia, Array2D<Real> vb, long long ib,
     double mass_a, double mass_b, double coef, long long method,
     double r1, double r2, double r3, bool update_a, bool update_b) {
-    const double ux = va(0, ia) - vb(0, ib);
-    const double uy = va(1, ia) - vb(1, ib);
-    const double uz = va(2, ia) - vb(2, ib);
+    const double ux = (double)va(0, ia) - (double)vb(0, ib);
+    const double uy = (double)va(1, ia) - (double)vb(1, ib);
+    const double uz = (double)va(2, ia) - (double)vb(2, ib);
     const double u2 = ux * ux + uy * uy + uz * uz;
     if (u2 <= 0.0) return;
     const double u = sqrt(u2);
@@ -72,15 +74,15 @@ __device__ __forceinline__ void coulomb_scatter_pair(
     const double total = mass_a + mass_b;
     if (update_a) {
         const double fa = mass_b / total;
-        va(0, ia) += fa * dux;
-        va(1, ia) += fa * duy;
-        va(2, ia) += fa * duz;
+        va(0, ia) = (Real)((double)va(0, ia) + fa * dux);
+        va(1, ia) = (Real)((double)va(1, ia) + fa * duy);
+        va(2, ia) = (Real)((double)va(2, ia) + fa * duz);
     }
     if (update_b) {
         const double fb = mass_a / total;
-        vb(0, ib) -= fb * dux;
-        vb(1, ib) -= fb * duy;
-        vb(2, ib) -= fb * duz;
+        vb(0, ib) = (Real)((double)vb(0, ib) - fb * dux);
+        vb(1, ib) = (Real)((double)vb(1, ib) - fb * duy);
+        vb(2, ib) = (Real)((double)vb(2, ib) - fb * duz);
     }
 }
 

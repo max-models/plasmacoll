@@ -35,7 +35,7 @@ static dim3_ threadIdx, blockDim, blockIdx, gridDim;
 """
 
 #: The C type of each array dtype.
-C_TYPES = {"f": "double", "i": "long long"}
+C_TYPES = {"f4": "float", "f8": "double", "i8": "long long"}
 
 
 def _c_array(name, values):
@@ -44,13 +44,13 @@ def _c_array(name, values):
         flat = ", ".join(repr(float(v)) for v in np.ravel(values))
     else:
         flat = ", ".join(str(int(v)) for v in np.ravel(values))
-    return f"static {C_TYPES[values.dtype.kind]} {name}[] = {{{flat}}};\n"
+    return f"static {C_TYPES[values.dtype.str[1:]]} {name}[] = {{{flat}}};\n"
 
 
 def _view(name, array, ndim):
     shape = ", ".join(str(n) for n in array.shape)
     strides = ", ".join(str(s // array.itemsize) for s in array.strides)
-    c_type = C_TYPES[array.dtype.kind]
+    c_type = C_TYPES[array.dtype.str[1:]]
     return (
         f"Array{ndim}D<{c_type}> {name}_view{{{name}, {{{shape}}}, {{{strides}}}}};\n"
     )
@@ -138,6 +138,15 @@ def _case(seed):
     }
 
 
+def _single(case):
+    """The case with float32 velocities."""
+    return {
+        **case,
+        "va": case["va"].astype(np.float32),
+        "vb": case["vb"].astype(np.float32),
+    }
+
+
 def _intra(case, method, implementation):
     velocities = case["va"].copy()
     order = np.empty(velocities.shape[1], dtype=np.int64)
@@ -192,6 +201,27 @@ def test_compiled_coulomb_kernels_match_numpy(method):
         np.testing.assert_allclose(compiled, plain, rtol=1e-13, atol=1e-13)
 
 
+@pytest.mark.parametrize("method", [0, 1])
+def test_coulomb_kernels_take_float32_velocities(method):
+    """float32 velocities (the markers' precision): the float64 step, rounded to float32."""
+    single = _single(_case(4))
+    double = {
+        **single,
+        "va": single["va"].astype(float),
+        "vb": single["vb"].astype(float),
+    }
+    va, order = _intra(single, method, "pyccel")
+    expected, expected_order = _intra(double, method, "pyccel")
+    assert va.dtype == np.float32
+    np.testing.assert_allclose(va, expected, rtol=2e-6, atol=2e-6)
+    assert np.array_equal(order, expected_order)
+    for got, want in zip(
+        _inter(single, method, "pyccel"), _inter(double, method, "pyccel"), strict=True
+    ):
+        assert got.dtype in (np.float32, np.int64)
+        np.testing.assert_allclose(got, want, rtol=2e-6, atol=2e-6)
+
+
 def test_intra_kernel_permutes_each_cell_and_keeps_its_momentum():
     """``order`` is a permutation within each cell; equal weights keep each cell's momentum."""
     case = _case(2)
@@ -216,10 +246,12 @@ def test_intra_kernel_permutes_each_cell_and_keeps_its_momentum():
 
 
 @pytest.mark.skipif(COMPILER is None, reason="no C++ compiler")
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("method", [0, 1])
-def test_coulomb_kernels_cuda_arithmetic_matches_cpu(tmp_path, method):
+def test_coulomb_kernels_cuda_arithmetic_matches_cpu(tmp_path, method, dtype):
     """The CUDA versions, run one cell after the other, match the Pyccel versions."""
-    case = _case(3)
+    case = _case(3) if dtype == np.float64 else _single(_case(3))
+    tolerance = 1e-12 if dtype == np.float64 else 2e-6
     na, nb, cells = case["va"].shape[1], case["vb"].shape[1], len(COUNTS_A)
     arrays = {
         "coef": case["coef"],
@@ -261,7 +293,7 @@ def test_coulomb_kernels_cuda_arithmetic_matches_cpu(tmp_path, method):
         ["va", "order_a"],
     )
     expected_va, expected_order = _intra(case, method, "pyccel")
-    np.testing.assert_allclose(va, expected_va, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(va, expected_va, rtol=tolerance, atol=tolerance)
     assert np.array_equal(order, expected_order)
 
     arrays["va"] = case["va"].copy()
@@ -281,5 +313,5 @@ def test_coulomb_kernels_cuda_arithmetic_matches_cpu(tmp_path, method):
         ["va", "vb"],
     )
     expected = _inter(case, method, "pyccel")
-    np.testing.assert_allclose(va, expected[0], rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(vb, expected[1], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(va, expected[0], rtol=tolerance, atol=tolerance)
+    np.testing.assert_allclose(vb, expected[1], rtol=tolerance, atol=tolerance)

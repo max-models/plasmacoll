@@ -2,14 +2,18 @@
 // coulomb_collide_intra_pyccel.py next to this file is the Pyccel version (CPU),
 // with the same arguments. One thread per cell: the markers of a cell are
 // shuffled and collided in pairs (a triplet first for an odd count).
+// A template over the element type Real of the velocities (float or double, the
+// markers' precision, deduced by cunumpy's CudaKernelTemplate); the arithmetic is
+// in double for both.
 #include "cunumpy/array_view.cuh"
 #include "plasmacoll/kernels/coulomb_pair.cuh"
 
-extern "C" __global__
+template <typename Real>
+__global__
 void coulomb_collide_intra(
     Array1D<double> coef,
     Array1D<long long> cell_start,
-    Array2D<double> velocities,
+    Array2D<Real> velocities,
     Array1D<double> weights,
     Array1D<long long> order,
     Array2D<double> uniforms,
