@@ -139,11 +139,13 @@ def _case(seed):
 
 
 def _single(case):
-    """The case with float32 velocities."""
+    """The case with float32 markers."""
     return {
         **case,
         "va": case["va"].astype(np.float32),
         "vb": case["vb"].astype(np.float32),
+        "wa": case["wa"].astype(np.float32),
+        "wb": case["wb"].astype(np.float32),
     }
 
 
@@ -202,14 +204,11 @@ def test_compiled_coulomb_kernels_match_numpy(method):
 
 
 @pytest.mark.parametrize("method", [0, 1])
-def test_coulomb_kernels_take_float32_velocities(method):
-    """float32 velocities (the markers' precision): the float64 step, rounded to float32."""
+def test_coulomb_kernels_take_float32_markers(method):
+    """float32 velocities and weights (the markers' precision): the float64 step, rounded to float32."""
     single = _single(_case(4))
-    double = {
-        **single,
-        "va": single["va"].astype(float),
-        "vb": single["vb"].astype(float),
-    }
+    markers = {key: single[key].astype(float) for key in ("va", "vb", "wa", "wb")}
+    double = {**single, **markers}
     va, order = _intra(single, method, "pyccel")
     expected, expected_order = _intra(double, method, "pyccel")
     assert va.dtype == np.float32

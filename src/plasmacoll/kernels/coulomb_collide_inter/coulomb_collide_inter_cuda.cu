@@ -3,13 +3,13 @@
 // with the same arguments. One thread per cell: the markers of both species in
 // the cell are shuffled, and each marker of the species with more markers there
 // collides with one of the other, whose markers are reused in turn.
-// A template over the element type Real of the velocities (float or double, the
-// markers' precision, deduced by cunumpy's CudaKernelTemplate); the arithmetic is
+// A template over the element types Real of the velocities and Weight of the weights
+// (float or double, the markers' precision, deduced by cunumpy's CudaKernelTemplate); the arithmetic is
 // in double for both.
 #include "cunumpy/array_view.cuh"
 #include "plasmacoll/kernels/coulomb_pair.cuh"
 
-template <typename Real>
+template <typename Real, typename Weight>
 __global__
 void coulomb_collide_inter(
     Array1D<double> coef,
@@ -17,8 +17,8 @@ void coulomb_collide_inter(
     Array1D<long long> start_b,
     Array2D<Real> velocities_a,
     Array2D<Real> velocities_b,
-    Array1D<double> weights_a,
-    Array1D<double> weights_b,
+    Array1D<Weight> weights_a,
+    Array1D<Weight> weights_b,
     Array1D<long long> order_a,
     Array1D<long long> order_b,
     Array2D<double> uniforms,
@@ -37,8 +37,8 @@ void coulomb_collide_inter(
     const long long pairs = count_a > count_b ? count_a : count_b;
     double paired = 0.0;
     for (long long k = 0; k < pairs; ++k) {
-        paired += fmin(weights_a(order_a(first_a + k % count_a)),
-                       weights_b(order_b(first_b + k % count_b)));
+        paired += fmin((double)weights_a(order_a(first_a + k % count_a)),
+                       (double)weights_b(order_b(first_b + k % count_b)));
     }
     if (paired <= 0.0) return;
     const double scale = coef(cell) / paired;

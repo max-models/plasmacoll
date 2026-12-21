@@ -15,6 +15,8 @@ from typing import TypeVar
 #: The element type of the velocities: float32 or float64 storage (the markers'
 #: precision), the arithmetic in float64 for both (every load is converted with ``float``).
 S = TypeVar("S", "float32", "float64")  # noqa: F821 -- Pyccel types
+#: The element type of the weights, likewise.
+W = TypeVar("W", "float32", "float64")  # noqa: F821 -- Pyccel types
 
 TWO_PI = 6.283185307179586
 
@@ -138,8 +140,8 @@ def _shuffle(
 def _collide_cell(
     va: "S[:,:]",
     vb: "S[:,:]",
-    wa: "float[:]",
-    wb: "float[:]",
+    wa: "W[:]",
+    wb: "W[:]",
     order_a: "int[:]",
     order_b: "int[:]",
     uniforms: "float[:,:]",
@@ -163,7 +165,9 @@ def _collide_cell(
     for k in range(pairs):
         ia = order_a[start_a + k % count_a]
         ib = order_b[start_b + k % count_b]
-        paired += min(wa[ia], wb[ib])
+        weight_a = float(wa[ia])
+        weight_b = float(wb[ib])
+        paired += min(weight_a, weight_b)
     if paired <= 0.0:
         return
     # n_a n_b / n_ab with n_ab = paired / V: coef holds W_a W_b / V
@@ -171,8 +175,8 @@ def _collide_cell(
     for k in range(pairs):
         ia = order_a[start_a + k % count_a]
         ib = order_b[start_b + k % count_b]
-        weight_a = wa[ia]
-        weight_b = wb[ib]
+        weight_a = float(wa[ia])
+        weight_b = float(wb[ib])
         accept = uniforms[4, slot + k] * max(weight_a, weight_b)
         _scatter_pair(
             va,
@@ -197,8 +201,8 @@ def coulomb_collide_inter(
     start_b: "int[:]",
     velocities_a: "S[:,:]",
     velocities_b: "S[:,:]",
-    weights_a: "float[:]",
-    weights_b: "float[:]",
+    weights_a: "W[:]",
+    weights_b: "W[:]",
     order_a: "int[:]",
     order_b: "int[:]",
     uniforms: "float[:,:]",
