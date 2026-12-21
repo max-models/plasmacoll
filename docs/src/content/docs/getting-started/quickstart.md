@@ -3,6 +3,8 @@ title: Quickstart
 description: Collide electrons with a neutral gas in a few lines.
 ---
 
+The executed form of this quickstart is the [Minimal setup](/plasmacoll/examples/00-setup/) notebook.
+
 Define the cross sections, the neutral gas and the processes, build a `MonteCarloCollisions`
 operator, and collide markers with it:
 
