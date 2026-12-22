@@ -10,6 +10,13 @@ scattering (``_cos_chi``, ``_scatter_pair``) is the one of ``coulomb_collide_int
 # mypy: ignore-errors
 
 from math import cos, exp, log, sin, sinh, sqrt
+from typing import TypeVar
+
+#: The element type of the velocities: float32 or float64 storage (the markers'
+#: precision), the arithmetic in float64 for both (every load is converted with ``float``).
+S = TypeVar("S", "float32", "float64")  # noqa: F821 -- Pyccel types
+#: The element type of the weights, likewise.
+W = TypeVar("W", "float32", "float64")  # noqa: F821 -- Pyccel types
 
 TWO_PI = 6.283185307179586
 
@@ -50,9 +57,9 @@ def _cos_chi(s: float, method: int, r1: float, r2: float) -> float:
 
 
 def _scatter_pair(
-    va: "float[:,:]",
+    va: "S[:,:]",
     ia: int,
-    vb: "float[:,:]",
+    vb: "S[:,:]",
     ib: int,
     mass_a: float,
     mass_b: float,
@@ -71,9 +78,9 @@ def _scatter_pair(
     (Takizuka and Abe 1977, eq. 4-5), which keeps the momentum and the energy of the
     pair, and applied to a marker only if its ``update_`` flag is set.
     """
-    ux = va[0, ia] - vb[0, ib]
-    uy = va[1, ia] - vb[1, ib]
-    uz = va[2, ia] - vb[2, ib]
+    ux = float(va[0, ia]) - float(vb[0, ib])
+    uy = float(va[1, ia]) - float(vb[1, ib])
+    uz = float(va[2, ia]) - float(vb[2, ib])
     u2 = ux * ux + uy * uy + uz * uz
     if u2 <= 0.0:
         return
@@ -105,14 +112,14 @@ def _scatter_pair(
     total = mass_a + mass_b
     if update_a:
         fa = mass_b / total
-        va[0, ia] += fa * dux
-        va[1, ia] += fa * duy
-        va[2, ia] += fa * duz
+        va[0, ia] = float(va[0, ia]) + fa * dux
+        va[1, ia] = float(va[1, ia]) + fa * duy
+        va[2, ia] = float(va[2, ia]) + fa * duz
     if update_b:
         fb = mass_a / total
-        vb[0, ib] -= fb * dux
-        vb[1, ib] -= fb * duy
-        vb[2, ib] -= fb * duz
+        vb[0, ib] = float(vb[0, ib]) - fb * dux
+        vb[1, ib] = float(vb[1, ib]) - fb * duy
+        vb[2, ib] = float(vb[2, ib]) - fb * duz
 
 
 def _shuffle(
@@ -131,10 +138,10 @@ def _shuffle(
 
 
 def _collide_cell(
-    va: "float[:,:]",
-    vb: "float[:,:]",
-    wa: "float[:]",
-    wb: "float[:]",
+    va: "S[:,:]",
+    vb: "S[:,:]",
+    wa: "W[:]",
+    wb: "W[:]",
     order_a: "int[:]",
     order_b: "int[:]",
     uniforms: "float[:,:]",
@@ -158,7 +165,9 @@ def _collide_cell(
     for k in range(pairs):
         ia = order_a[start_a + k % count_a]
         ib = order_b[start_b + k % count_b]
-        paired += min(wa[ia], wb[ib])
+        weight_a = float(wa[ia])
+        weight_b = float(wb[ib])
+        paired += min(weight_a, weight_b)
     if paired <= 0.0:
         return
     # n_a n_b / n_ab with n_ab = paired / V: coef holds W_a W_b / V
@@ -166,8 +175,8 @@ def _collide_cell(
     for k in range(pairs):
         ia = order_a[start_a + k % count_a]
         ib = order_b[start_b + k % count_b]
-        weight_a = wa[ia]
-        weight_b = wb[ib]
+        weight_a = float(wa[ia])
+        weight_b = float(wb[ib])
         accept = uniforms[4, slot + k] * max(weight_a, weight_b)
         _scatter_pair(
             va,
@@ -190,10 +199,10 @@ def coulomb_collide_inter(
     coef: "float[:]",
     start_a: "int[:]",
     start_b: "int[:]",
-    velocities_a: "float[:,:]",
-    velocities_b: "float[:,:]",
-    weights_a: "float[:]",
-    weights_b: "float[:]",
+    velocities_a: "S[:,:]",
+    velocities_b: "S[:,:]",
+    weights_a: "W[:]",
+    weights_b: "W[:]",
     order_a: "int[:]",
     order_b: "int[:]",
     uniforms: "float[:,:]",

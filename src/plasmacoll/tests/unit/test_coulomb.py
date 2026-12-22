@@ -322,6 +322,23 @@ def test_equal_weights_keep_momentum_and_energy_to_round_off(method):
     assert abs(after_energy / energy - 1.0) < 1e-13
 
 
+def test_float32_markers_keep_momentum_and_energy_to_float32():
+    """float32 markers collide through the public functions, conserving to their rounding."""
+    rng = np.random.default_rng(4)
+    electrons = _random_cells(rng, [0, 2, 3, 50, 51], ELECTRON_MASS, -E, 5.0)
+    ions = _random_cells(rng, [3, 0, 9, 20, 1], PROTON_MASS, E, 1.0)
+    for species in (electrons, ions):
+        species.velocities = species.velocities.astype(np.float32)
+        species.weights = species.weights.astype(np.float32)
+    before = electrons.velocities.copy()
+    _, energy = _totals(electrons, ions)
+    collide_intra(electrons, 1e-9, 1e-12, LOG, "nanbu", rng)
+    collide_inter(electrons, ions, 1e-9, 1e-12, LOG, "nanbu", rng)
+    assert electrons.velocities.dtype == np.float32
+    assert not np.array_equal(before, electrons.velocities)
+    assert _totals(electrons, ions)[1] == pytest.approx(energy, rel=1e-5)
+
+
 def test_unequal_weights_keep_momentum_and_energy_on_average():
     """With random weights the changes are unbiased: their mean is within the noise."""
     rng = np.random.default_rng(5)

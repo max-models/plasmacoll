@@ -14,7 +14,12 @@ import pytest
 from plasmacoll.kernels.dsmc_collide_inter import kernel as INTER
 from plasmacoll.kernels.dsmc_collide_intra import kernel as INTRA
 from plasmacoll.kernels.dsmc_count import kernel as COUNT
-from plasmacoll.tests.unit.test_coulomb_kernels import COMPILER, _run, _starts
+from plasmacoll.tests.unit.test_coulomb_kernels import (
+    COMPILER,
+    _run,
+    _single,
+    _starts,
+)
 
 #: Markers per cell: empty, single, a pair, a triplet, odd and even counts.
 COUNTS_A = np.array([0, 1, 2, 3, 6, 9, 4])
@@ -161,10 +166,29 @@ def test_count_bounds_every_pair_of_a_cell():
         assert counted["candidates"][cell] in (int(expected), int(expected) + 1)
 
 
-@pytest.mark.skipif(COMPILER is None, reason="no C++ compiler")
 @pytest.mark.parametrize("same", [True, False])
-def test_dsmc_kernels_cuda_arithmetic_matches_cpu(tmp_path, same):
-    case = _case(3)
+def test_dsmc_kernels_take_float32_markers(same):
+    """float32 velocities and weights: the float64 step, rounded to float32."""
+    single = _single(_case(4))
+    markers = {key: single[key].astype(float) for key in ("va", "vb", "wa", "wb")}
+    double = {**single, **markers}
+    counted, expected = (_count(case, same, "pyccel") for case in (single, double))
+    for name in counted:
+        np.testing.assert_allclose(counted[name], expected[name], rtol=1e-13)
+    collide = _intra if same else _inter
+    results = collide(single, counted, "pyccel")
+    assert results[0].dtype == np.float32
+    assert int(results[-1].sum()) > 0
+    for got, want in zip(results, collide(double, expected, "pyccel"), strict=True):
+        np.testing.assert_allclose(got, want, rtol=2e-6, atol=2e-6)
+
+
+@pytest.mark.skipif(COMPILER is None, reason="no C++ compiler")
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("same", [True, False])
+def test_dsmc_kernels_cuda_arithmetic_matches_cpu(tmp_path, same, dtype):
+    case = _case(3) if dtype == np.float64 else _single(_case(3))
+    tolerance = 1e-12 if dtype == np.float64 else 2e-6
     cells = len(COUNTS_A)
     expected = _count(case, same, "pyccel")
     other = "a" if same else "b"
@@ -240,4 +264,4 @@ def test_dsmc_kernels_cuda_arithmetic_matches_cpu(tmp_path, same):
     results = _run(tmp_path / "collide", kernel.cuda_kernel, arrays, views, call, names)
     assert int(reference[-1].sum()) > 0
     for result, ref in zip(results, reference, strict=True):
-        np.testing.assert_allclose(result, ref, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(result, ref, rtol=tolerance, atol=tolerance)

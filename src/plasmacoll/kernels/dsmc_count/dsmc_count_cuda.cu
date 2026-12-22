@@ -2,10 +2,14 @@
 // this file is the Pyccel version (CPU), with the same arguments. One thread per
 // cell: the exact bound of sigma g, the largest weight and the number of
 // no-time-counter candidates.
+// A template over the element types Real of the velocities and Weight of the weights
+// (float or double, the markers' precision, deduced by cunumpy's CudaKernelTemplate);
+// the arithmetic is in double for both.
 #include "cunumpy/array_view.cuh"
 
+template <typename Real>
 __device__ __forceinline__ double dsmc_largest_deviation(
-    Array2D<double> velocities, long long start, long long count, double mx,
+    Array2D<Real> velocities, long long start, long long count, double mx,
     double my, double mz) {
     double largest = 0.0;
     for (long long i = start; i < start + count; ++i) {
@@ -18,7 +22,8 @@ __device__ __forceinline__ double dsmc_largest_deviation(
     return largest;
 }
 
-__device__ __forceinline__ double dsmc_largest_weight(Array1D<double> weights,
+template <typename Weight>
+__device__ __forceinline__ double dsmc_largest_weight(Array1D<Weight> weights,
                                                       long long start,
                                                       long long count) {
     double largest = 0.0;
@@ -28,14 +33,15 @@ __device__ __forceinline__ double dsmc_largest_weight(Array1D<double> weights,
     return largest;
 }
 
-extern "C" __global__
+template <typename Real, typename Weight>
+__global__
 void dsmc_count(
     Array1D<long long> start_a,
     Array1D<long long> start_b,
-    Array2D<double> velocities_a,
-    Array2D<double> velocities_b,
-    Array1D<double> weights_a,
-    Array1D<double> weights_b,
+    Array2D<Real> velocities_a,
+    Array2D<Real> velocities_b,
+    Array1D<Weight> weights_a,
+    Array1D<Weight> weights_b,
     Array1D<double> scale,
     Array1D<double> rounding,
     Array1D<double> sigma_g_max,
