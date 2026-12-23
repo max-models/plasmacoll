@@ -258,15 +258,18 @@ def _threads() -> int:
     return int(given) if given.isdigit() and int(given) > 0 else (os.cpu_count() or 1)
 
 
-def _pairwise(cells: CellMarkers) -> bool:
+def _pairwise(cells: CellMarkers, num_cells: int | None = None) -> bool:
     """Return whether the pair kernels run: CPU arrays and enough cells for the threads.
+
+    ``num_cells`` asks it for another number of cells than those of ``cells``.
 
     They evaluate each pair of a cell once, with the threads sharing the cells; with
     fewer cells, and on the GPU, one thread per marker evaluates every pair twice.
     """
+    count = cells.num_cells if num_cells is None else num_cells
     return (
         isinstance(cells.velocities, np.ndarray)
-        and cells.num_cells >= CELLS_PER_THREAD * _threads()
+        and count >= CELLS_PER_THREAD * _threads()
     )
 
 
@@ -299,7 +302,9 @@ def _density(
             inv_two_eps2,
             density,
         )
-    return density - (1.0 - self_weight[cells.keys]) * cells.weights
+    density = density - (1.0 - self_weight[cells.keys]) * cells.weights
+    # a cell whose markers all have no weight: any density gives a score of 0
+    return xp.where(density > 0.0, density, 1.0)
 
 
 def _score(
@@ -660,8 +665,10 @@ class _Step:
             moved[i] -= (self.dt / a.mass) * self.coef[a.keys] * drifts[i, j]
         return moved
 
-    def image(self, current: list[Array]) -> tuple[list[Array], _Blocks]:
-        """Return the fixed-point map of ``current`` and its preconditioner there."""
+    def image(
+        self, current: list[Array]
+    ) -> tuple[list[Array], list[Array], list[Array]]:
+        """Return the fixed-point map of ``current``, and the velocities and scores it used."""
         middle = [0.5 * (v0 + v1) for v0, v1 in zip(self.start, current, strict=True)]
         score = self.scores(middle)[1]
         if self.scheme == "discrete_gradient":
@@ -674,11 +681,16 @@ class _Step:
                 self.inv,
                 self.alphas,
             )
-        return self.move(middle, score), _Blocks(self, middle, score)
+        return self.move(middle, score), middle, score
+
+
+def _dot(a: Array, b: Array) -> Array:
+    """Return the scalar product of the vectors of every marker, ``(N,)``."""
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
 class _Blocks:
-    """The 3 x 3 block of every marker in the Jacobian of the fixed point, inverted.
+    r"""The 3 x 3 block of every marker in the Jacobian of the fixed point, inverted.
 
     A marker much faster to scatter than the rest, such as a slow electron among ions,
     limits the convergence of the whole cell. Its drift off another species ``b`` is
@@ -687,54 +699,65 @@ class _Blocks:
     a fixed ``g`` is known: no pair sums. Dividing the residual by ``1 - dt/2 dF/dv``
     solves that part of the step; the solution of the step does not change. The
     collisions within a species are left out (the marker is one of the many there).
+
+    With ``u = v - u_b``, ``r^2`` its softened square and ``s = K dt / (2 r^3)`` the
+    block is a multiple of the identity plus two outer products,
+
+    ``(1 - s u.g) I + s (2 - 3 u^2 / r^2) g u^T + u (3 s u.g / r^2 u - s g)^T``,
+
+    so Woodbury's identity inverts it with a few products per marker. A step has at
+    most two species, so a marker has at most one other species.
     """
 
     def __init__(
         self, step: _Step, velocities: list[Array], score: list[Array]
     ) -> None:
-        self.rows: list[Array | None] = []
-        for i, a in enumerate(step.species):
-            others = [j for k, j in step.pairs if k == i and j != i]
-            if not others:
-                self.rows.append(None)
+        self.parts: list[tuple[Array, ...] | None] = [None] * len(step.species)
+        for i, j in step.pairs:
+            if i == j:
                 continue
+            a = step.species[i]
             g = score[i] / a.mass
-            identity = xp.eye(3)[:, :, None]
-            matrix = identity * xp.ones(a.weights.shape[0])
-            for j in others:
-                weight, mean, spread = step.moments[j]
-                u = velocities[i] - mean[:, a.keys]
-                u2 = xp.sum(u * u, axis=0)
-                r2 = u2 + (step.soft[i, j] + spread)[a.keys]
-                r2 = xp.where(r2 > 0.0, r2, 1.0)  # at the mean of a single marker
-                rate = 0.5 * step.dt / a.mass * (step.coef * weight)[a.keys]
-                ug = xp.sum(u * g, axis=0)
-                pull = u2 * g - u * ug  # |u|^2 Q g, softened
-                derivative = (
-                    2.0 * g[:, None] * u[None]
-                    - u[:, None] * g[None]
-                    - ug * identity
-                    - 3.0 * (pull / r2)[:, None] * u[None]
-                )
-                matrix = matrix + rate / r2**1.5 * derivative
-            # the rows of the inverse, from the cross products of the columns
-            columns = [matrix[:, k] for k in range(3)]
-            rows = xp.stack(
-                [
-                    xp.cross(columns[(k + 1) % 3], columns[(k + 2) % 3], axis=0)
-                    for k in range(3)
-                ]
+            weight, mean, spread = step.moments[j]
+            u = velocities[i] - mean[:, a.keys]
+            uu, ug, gg = _dot(u, u), _dot(u, g), _dot(g, g)
+            r2 = uu + (step.soft[i, j] + spread)[a.keys]
+            r2 = xp.where(r2 > 0.0, r2, 1.0)  # at the mean of a single marker
+            s = (0.5 * step.dt / a.mass * step.coef * weight)[a.keys] / (
+                r2 * xp.sqrt(r2)
             )
-            det = xp.sum(columns[0] * rows[0], axis=0)
+            # the block is alpha I + g (c u)^T + u (d u - s g)^T
+            alpha = 1.0 - s * ug
+            c = s * (2.0 - 3.0 * uu / r2)
+            d = 3.0 * s * ug / r2
+            k00, k01 = alpha + c * ug, c * uu
+            k10, k11 = d * ug - s * gg, alpha + d * uu - s * ug
+            det = alpha * (k00 * k11 - k01 * k10)
             safe = xp.abs(det) > MIN_DETERMINANT
-            self.rows.append(xp.where(safe, rows / xp.where(safe, det, 1.0), identity))
+            inverse = xp.where(safe, 1.0 / xp.where(safe, det, 1.0), 0.0)
+            self.parts[i] = (
+                u,
+                g,
+                xp.where(safe, 1.0 / xp.where(safe, alpha, 1.0), 1.0),
+                (k01 * d - k11 * c) * inverse,
+                -k01 * s * inverse,
+                (k10 * c - k00 * d) * inverse,
+                k00 * s * inverse,
+            )
 
     def solve(self, residual: list[Array]) -> list[Array]:
         """Return the residual of every species divided by its blocks."""
-        return [
-            f if rows is None else xp.sum(rows * f[None], axis=1)
-            for rows, f in zip(self.rows, residual, strict=True)
-        ]
+        out = []
+        for part, f in zip(self.parts, residual, strict=True):
+            if part is None:
+                out.append(f)
+                continue
+            u, g, scale, g_u, g_g, u_u, u_g = part
+            uf, gf = _dot(u, f), _dot(g, f)
+            out.append(
+                scale * f + g * (g_u * uf + g_g * gf) + u * (u_u * uf + u_g * gf)
+            )
+        return out
 
 
 def _cell_max(species: Sequence[CellMarkers], values: Sequence[Array | None]) -> Array:
@@ -758,9 +781,10 @@ def _iterate(
 ) -> tuple[list[Array], int, Array]:
     """Solve the step by fixed-point iteration from ``current``, every cell on its own.
 
-    A cell leaves the iteration when it has converged or when its change has not fallen
-    for `STALL` iterations, so the evaluations cover only the cells that still need
-    them. Returns the end velocities, the number of evaluations and the last change of
+    A cell is finished when it has converged or when its change has not fallen for
+    `STALL` iterations: its velocities are taken then. The finished cells leave the
+    evaluations, at once or, where fewer cells would need the kernels that evaluate
+    every pair twice (`_pairwise`), when at most half of the cells are left. Returns the end velocities, the number of evaluations and the last change of
     every cell in Gaussian widths, 0 where the cell converged.
     """
     result = [v.copy() for v in current]
@@ -769,12 +793,13 @@ def _iterate(
     index = [xp.arange(v.shape[1]) for v in current]
     previous = best = xp.full(step.num_cells, float("inf"))
     best_at = xp.zeros(step.num_cells, dtype=xp.int64)
+    finished = xp.zeros(step.num_cells, dtype=bool)
     history_f: list[list[Array]] = []
     history_g: list[list[Array]] = []
     last: tuple[list[Array], list[Array]] | None = None
     evaluations = 0
-    while cells.shape[0]:
-        new, blocks = step.image(current)
+    while not xp.all(finished):
+        new, middle, score = step.image(current)
         evaluations += 1
         raw = [n - c for n, c in zip(new, current, strict=True)]
         # the residual of the fixed point, in Gaussian widths
@@ -793,31 +818,43 @@ def _iterate(
         done = converged | (evaluations - best_at >= STALL)
         if evaluations >= max_iterations:
             done = xp.ones_like(done)
-        update = blocks.solve(raw)
+        done = done & ~finished
+        if xp.any(done):
+            failure[cells[done]] = xp.where(converged, 0.0, change)[done]
+            # the image, not the iterate: only the map keeps momentum to round-off
+            for r, i, s, n in zip(result, index, step.species, new, strict=True):
+                chosen = done[s.keys]
+                r[:, i[chosen]] = n[:, chosen]
+            finished = finished | done
+        left = int(xp.sum(~finished))
+        if left == 0:
+            break
+        first = step.species[0]
+        if left < step.num_cells and (
+            2 * left <= step.num_cells or _pairwise(first, left) == _pairwise(first)
+        ):
+            stay = ~finished
+            step, kept = step.restrict(stay)
+
+            def keep(values: list[Array], kept: list[Array] = kept) -> list[Array]:
+                return [v[:, i] for v, i in zip(values, kept, strict=True)]
+
+            current, raw = keep(current), keep(raw)
+            middle, score = keep(middle), keep(score)
+            history_f = [keep(f) for f in history_f]
+            history_g = [keep(g) for g in history_g]
+            if last is not None:
+                last = (keep(last[0]), keep(last[1]))
+            index = [i[k] for i, k in zip(index, kept, strict=True)]
+            cells, change, finished = cells[stay], change[stay], finished[stay]
+            best, best_at = best[stay], best_at[stay]
+        update = _Blocks(step, middle, score).solve(raw)
         image = [c + f for c, f in zip(current, update, strict=True)]
         residual = [f / w for f, w in zip(update, step.scale, strict=True)]
         if last is not None and acceleration > 0:
             history_f.append([f - g for f, g in zip(residual, last[0], strict=True)])
             history_g.append([f - g for f, g in zip(image, last[1], strict=True)])
             history_f, history_g = history_f[-acceleration:], history_g[-acceleration:]
-        if xp.any(done):
-            failure[cells[done]] = xp.where(converged, 0.0, change)[done]
-            for r, i, s, n in zip(result, index, step.species, new, strict=True):
-                chosen = done[s.keys]
-                r[:, i[chosen]] = n[:, chosen]
-            if xp.all(done):
-                break
-            step, kept = step.restrict(~done)
-
-            def keep(values: list[Array], kept: list[Array] = kept) -> list[Array]:
-                return [v[:, i] for v, i in zip(values, kept, strict=True)]
-
-            residual, image = keep(residual), keep(image)
-            history_f = [keep(f) for f in history_f]
-            history_g = [keep(g) for g in history_g]
-            index = [i[k] for i, k in zip(index, kept, strict=True)]
-            cells, change = cells[~done], change[~done]
-            best, best_at = best[~done], best_at[~done]
         previous = change
         last = (residual, image)
         current = (

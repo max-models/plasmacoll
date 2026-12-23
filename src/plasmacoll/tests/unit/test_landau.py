@@ -623,6 +623,14 @@ def test_the_blocks_save_evaluations_and_keep_the_solution(monkeypatch, scheme):
         np.testing.assert_allclose(x, y, rtol=0, atol=1e-8 * width)
 
 
+def _inverse(blocks):
+    """The inverted block of the first marker of the first species, ``(3, 3)``."""
+    still = np.zeros((3, 1))
+    return np.stack(
+        [blocks.solve([axis[:, None], still])[0][:, 0] for axis in np.eye(3)], axis=1
+    )
+
+
 def test_the_blocks_are_the_derivative_of_the_drift_off_one_body():
     """Against finite differences of one electron's drift off one heavy marker."""
     a, b = _hipims_cells(2, [1], [1])
@@ -658,9 +666,43 @@ def test_the_blocks_are_the_derivative_of_the_drift_off_one_body():
         matrix[:, d] -= 0.5 * (ends[0] - ends[1])[:, 0] / 2.0
     blocks = landau._Blocks(step(start), [start, b.velocities], [score, still])
     assert np.max(np.abs(matrix - np.eye(3))) > 0.01
-    rows = blocks.rows[0]
-    assert rows is not None
-    np.testing.assert_allclose(rows[:, :, 0] @ matrix, np.eye(3), atol=1e-6)
+    np.testing.assert_allclose(_inverse(blocks) @ matrix, np.eye(3), atol=1e-6)
+
+
+@pytest.mark.parametrize("options", [{"tolerance": 1e-3}, {"max_iterations": 4}])
+def test_momentum_is_kept_to_round_off_before_convergence(options):
+    """The step returns an image of the map, which keeps momentum; the iterates do not."""
+    a, b = _hipims_cells(6, [250] * 4, [250] * 4)
+    before = _momentum(a) + _momentum(b)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        collide_inter(a, b, 1e-10, 4e-6, LOG, halvings=0, **options)
+    scale = ELECTRON_MASS * 1.6e11 * 250 * np.sqrt(4.0 * E / ELECTRON_MASS)
+    change = np.max(np.abs(_momentum(a) + _momentum(b) - before))
+    assert change < 1e-13 * scale
+
+
+@pytest.mark.parametrize("weightless", [0, 1])
+@pytest.mark.parametrize("scheme", landau.SCHEMES)
+def test_weightless_markers_feel_the_others_and_do_not_act_on_them(scheme, weightless):
+    """One cell where a species has no weight: test particles, without a warning."""
+    pair = _hipims_cells(6, [40, 40], [40, 40])
+    clean = _hipims_cells(6, [40, 40], [40, 40])
+    pair[weightless].weights[40:] = 0.0
+    before = [s.velocities.copy() for s in pair]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        collide_inter(*pair, 1e-10, 4e-6, LOG, scheme)
+        collide_inter(*clean, 1e-10, 4e-6, LOG, scheme)
+    other = 1 - weightless
+    np.testing.assert_array_equal(pair[other].velocities[:, 40:], before[other][:, 40:])
+    moved = pair[weightless].velocities[:, 40:] - before[weightless][:, 40:]
+    assert np.all(np.isfinite(moved))
+    assert np.any(moved != 0.0)
+    for s, other in zip(pair, clean, strict=True):
+        np.testing.assert_allclose(
+            s.velocities[:, :40], other.velocities[:, :40], rtol=1e-9
+        )
 
 
 @pytest.mark.parametrize("coulomb_log", [LOG, None])
@@ -699,9 +741,7 @@ def test_a_nearly_singular_block_is_not_divided_by():
         )
         velocities = [a.velocities, b.velocities]
         blocks = landau._Blocks(step, velocities, [factor * score, np.zeros((3, 1))])
-        rows = blocks.rows[0]
-        assert rows is not None
-        inverse = rows[:, :, 0]
+        inverse = _inverse(blocks)
         if factor != 0.0 and np.array_equal(inverse, np.eye(3)):
             skipped += 1
         else:
@@ -709,10 +749,19 @@ def test_a_nearly_singular_block_is_not_divided_by():
     assert 0 < skipped < 1000
 
 
-def test_converged_cells_leave_the_evaluations(monkeypatch):
-    """The last evaluations cover fewer markers, and every cell ends as when alone."""
+@pytest.mark.parametrize("pairs_from", [0, 4, 5])
+def test_converged_cells_leave_the_evaluations(monkeypatch, pairs_from):
+    """The last evaluations cover fewer markers, and every cell ends as when alone.
+
+    The pair kernels run always, on all four cells only, or never. The last cell is
+    nearly weightless and converges at once, which leaves three.
+    """
+    monkeypatch.setattr(landau, "_threads", lambda: pairs_from)
+    monkeypatch.setattr(landau, "CELLS_PER_THREAD", 1)
     counts = [60, 60, 60, 60]
     a, b = _hipims_cells(6, counts, counts)
+    for species in (a, b):
+        species.weights[180:] *= 1e-6
     start_a, start_b = a.velocities.copy(), b.velocities.copy()
     sizes, drifts = [], landau._drifts
 
@@ -725,11 +774,15 @@ def test_converged_cells_leave_the_evaluations(monkeypatch):
     assert sizes[0] == 240
     assert 0 < sizes[-1] < 240
     assert sizes == sorted(sizes, reverse=True)
+    # with three cells, the kernels that evaluate every pair twice would run
+    assert (180 in sizes) == (pairs_from != 4)
     for cell in range(4):
         own = slice(60 * cell, 60 * (cell + 1))
         one_a, one_b = _hipims_cells(6, [60], [60])
         one_a.velocities[...] = start_a[:, own]
         one_b.velocities[...] = start_b[:, own]
+        one_a.weights[...] = a.weights[own]
+        one_b.weights[...] = b.weights[own]
         collide_inter(one_a, one_b, 1e-10, 4e-6, LOG, width=(4e5, 5e2), halvings=0)
         np.testing.assert_allclose(
             a.velocities[:, own], one_a.velocities, rtol=0, atol=1e-8 * 4e5

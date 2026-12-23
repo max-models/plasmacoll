@@ -6,14 +6,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
-- The implicit Landau step between two species needs fewer evaluations: the residual of every
-  marker is divided by its own 3 x 3 block of the Jacobian (the drift off the other species taken
-  as one body), and each cell leaves the iteration when it has converged. The solution, the
-  conservation and the collisions within a species are unchanged. On the HiPIMS cell (8 cells of
-  250 electrons and 250 Ar+) 6.6 evaluations per electron-ion step instead of 7.8. A
-  cell whose velocities are not finite now gives the warning and takes no half steps, a species
-  without markers (e.g. on one rank) is left alone, and an implicit step needs
-  `max_iterations >= 2`.
+- The implicit Landau step between two species converges in fewer iterations where a few slow
+  electrons limit it: the residual of every marker is divided by its own 3 x 3 block of the
+  Jacobian (the drift off the other species taken as one body), and cells that have converged
+  leave the iteration. The solution, the conservation and the collisions within a species are
+  unchanged. On a HiPIMS cell the steps that took 9 evaluations or more take about 0.75 of the
+  time; easy steps take as long as before. A cell whose velocities are not finite now gives the
+  warning and takes no half steps, a species without markers (e.g. on one rank) or without
+  weight is handled, and an implicit step needs `max_iterations >= 2`.
 - The units helpers moved to the plasma-params package (`plasma_params.units`); `plasmacoll.units`
   and the `units` extra are gone.
 
