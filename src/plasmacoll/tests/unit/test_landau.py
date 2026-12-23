@@ -582,6 +582,106 @@ def test_only_the_cells_that_do_not_converge_take_half_steps():
     assert evaluations > evaluations_alone
 
 
+def _hipims_cells(seed, counts_e, counts_i):
+    """Electrons at 6/3/3 eV and Ar+ at 0.5 eV, 1e19 m^-3 at 250 markers in 4e-6 m^3."""
+    argon, weight = 39.948 * 1.66054e-27, 1.6e11
+    rng = np.random.default_rng(seed)
+    electrons = rng.normal(size=(3, sum(counts_e))) * np.sqrt(
+        np.array([[6.0], [3.0], [3.0]]) * E / ELECTRON_MASS
+    )
+    ions = _maxwellian(rng, argon, 0.5, sum(counts_i))
+    return (
+        _cells(electrons, np.full(sum(counts_e), weight), counts_e, ELECTRON_MASS, -E),
+        _cells(ions, np.full(sum(counts_i), weight), counts_i, argon, E),
+    )
+
+
+@pytest.mark.parametrize("scheme", ["discrete_gradient", "midpoint"])
+def test_the_blocks_save_evaluations_and_keep_the_solution(monkeypatch, scheme):
+    """Preconditioned or not, the step ends at the same velocities."""
+    results = []
+    for blocks in (True, False):
+        if not blocks:
+            monkeypatch.setattr(
+                landau._Blocks, "solve", lambda self, residual: residual
+            )
+        a, b = _hipims_cells(6, [250] * 4, [250] * 4)
+        momentum, energy = _momentum(a) + _momentum(b), _energy(a) + _energy(b)
+        evaluations = collide_inter(a, b, 1e-10, 4e-6, LOG, scheme=scheme)
+        np.testing.assert_allclose(_energy(a) + _energy(b), energy, rtol=1e-13)
+        np.testing.assert_allclose(
+            _momentum(a) + _momentum(b),
+            momentum,
+            rtol=0,
+            atol=1e-12 * np.max(np.abs(momentum)),
+        )
+        results.append((evaluations, a.velocities, b.velocities))
+    (with_blocks, *preconditioned), (without, *plain) = results
+    assert with_blocks <= without - 2
+    for x, y, cells in zip(preconditioned, plain, (a, b), strict=True):
+        width = np.max(bandwidth(cells))
+        np.testing.assert_allclose(x, y, rtol=0, atol=1e-8 * width)
+
+
+def test_the_blocks_are_the_derivative_of_the_drift_off_one_body():
+    """Against finite differences of one electron's drift off one heavy marker."""
+    a, b = _hipims_cells(2, [1], [1])
+    a.velocities[:, 0] = [3e5, -1e5, 2e5]
+    score = np.array([[2e-6], [1e-6], [-3e-6]])
+    dt, coef = 1e-10, landau_coefficient(-E, E, LOG) / 4e-6
+
+    def step(velocities):
+        return landau._Step(
+            [a, b],
+            [(0, 1), (1, 0)],
+            dt,
+            "midpoint",
+            np.full(1, coef * 250),
+            [np.full(1, 4e5), np.full(1, 5e2)],
+            [np.ones(1), np.ones(1)],
+            0.1,
+            [velocities, b.velocities.copy()],
+            [],
+        )
+
+    start = a.velocities.copy()
+    still = np.zeros((3, 1))
+    matrix = np.eye(3)
+    for d in range(3):
+        kick = np.zeros((3, 1))
+        kick[d] = 1.0
+        ends = [
+            step(start).move([start + sign * kick, b.velocities], [score, still])[0]
+            for sign in (1.0, -1.0)
+        ]
+        # the middle of the step moves by half the change of its end
+        matrix[:, d] -= 0.5 * (ends[0] - ends[1])[:, 0] / 2.0
+    blocks = landau._Blocks(step(start), [start, b.velocities], [score, still])
+    assert np.max(np.abs(matrix - np.eye(3))) > 0.01
+    np.testing.assert_allclose(blocks.rows[0][:, :, 0] @ matrix, np.eye(3), atol=1e-6)
+
+
+def test_cells_without_one_of_the_species_do_not_change():
+    """Empty cells, one species only, and single markers among full cells."""
+    counts_e, counts_i = [0, 30, 0, 1, 40, 1], [0, 0, 30, 1, 40, 30]
+    a, b = _hipims_cells(4, counts_e, counts_i)
+    before_a, before_b = a.velocities.copy(), b.velocities.copy()
+    momentum, energy = _momentum(a) + _momentum(b), _energy(a) + _energy(b)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        collide_inter(a, b, 1e-10, 4e-6, LOG)
+    np.testing.assert_array_equal(a.velocities[:, :30], before_a[:, :30])
+    np.testing.assert_array_equal(b.velocities[:, :30], before_b[:, :30])
+    assert np.any(a.velocities[:, 31:71] != before_a[:, 31:71])
+    np.testing.assert_allclose(_energy(a) + _energy(b), energy, rtol=1e-12)
+    np.testing.assert_allclose(
+        _momentum(a) + _momentum(b),
+        momentum,
+        rtol=0,
+        atol=1e-12 * np.max(np.abs(momentum)),
+    )
+
+
 @pytest.mark.parametrize("inter", [False, True])
 def test_the_pair_kernels_step_as_the_per_marker_kernels(monkeypatch, inter):
     """Sharing the cells among the threads, each pair once: the same step to round-off."""
