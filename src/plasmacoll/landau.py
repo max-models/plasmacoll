@@ -31,7 +31,9 @@ Three time steps (``scheme``):
   discrete gradient of the entropy, solved by fixed-point iteration with Anderson's
   acceleration (the cells whose step does not converge take two half steps instead):
   number, momentum and energy to the solver tolerance and an entropy that never
-  decreases. Second order.
+  decreases. Second order. Between two species the residual of every marker is divided
+  by its own 3 x 3 block of the Jacobian (`_Blocks`), and a cell that has converged
+  leaves the iteration.
 - ``"midpoint"``: the implicit midpoint rule with the entropy gradient at the midpoint:
   the same conservation, the entropy growth only to the truncation error.
 - ``"explicit"``: one forward Euler step; momentum exact, energy to the time-step error.
@@ -69,6 +71,8 @@ from __future__ import annotations
 import os
 import warnings
 from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import cached_property
 
 import cunumpy as xp
 import numpy as np
@@ -123,6 +127,10 @@ HALVINGS = 6
 #: Iterations without a new smallest change after which a fixed-point iteration is
 #: taken to stall, and its cells take half steps.
 STALL = 10
+
+#: The smallest determinant of a marker's block that is inverted; the residual of a
+#: marker below it is not preconditioned.
+MIN_DETERMINANT = 0.1
 
 #: Cells per OpenMP thread from which the CPU kernels share the cells among the
 #: threads and evaluate each pair once, instead of one marker per thread.
@@ -250,15 +258,18 @@ def _threads() -> int:
     return int(given) if given.isdigit() and int(given) > 0 else (os.cpu_count() or 1)
 
 
-def _pairwise(cells: CellMarkers) -> bool:
+def _pairwise(cells: CellMarkers, num_cells: int | None = None) -> bool:
     """Return whether the pair kernels run: CPU arrays and enough cells for the threads.
+
+    ``num_cells`` asks it for another number of cells than those of ``cells``.
 
     They evaluate each pair of a cell once, with the threads sharing the cells; with
     fewer cells, and on the GPU, one thread per marker evaluates every pair twice.
     """
+    count = cells.num_cells if num_cells is None else num_cells
     return (
         isinstance(cells.velocities, np.ndarray)
-        and cells.num_cells >= CELLS_PER_THREAD * _threads()
+        and count >= CELLS_PER_THREAD * _threads()
     )
 
 
@@ -291,7 +302,9 @@ def _density(
             inv_two_eps2,
             density,
         )
-    return density - (1.0 - self_weight[cells.keys]) * cells.weights
+    density = density - (1.0 - self_weight[cells.keys]) * cells.weights
+    # a cell whose markers all have no weight: any density gives a score of 0
+    return xp.where(density > 0.0, density, 1.0)
 
 
 def _score(
@@ -547,6 +560,311 @@ def _subset(cells: CellMarkers, chosen: Array) -> tuple[CellMarkers, Array]:
     return subset, index
 
 
+@dataclass
+class _Step:
+    """One time step of the cells of ``species``: what its evaluations need.
+
+    ``start`` and ``start_density`` are the velocities and densities at the start,
+    ``inv`` is ``1 / (2 eps^2)`` and ``coef`` ``c_ab / V`` per cell, ``soft`` the
+    softening length squared of every pair of species, per cell.
+    """
+
+    species: list[CellMarkers]
+    pairs: Sequence[tuple[int, int]]
+    dt: float
+    scheme: str
+    coef: Array
+    widths: list[Array]
+    alphas: list[Array]
+    softening: float
+    start: list[Array]
+    start_density: list[Array]
+
+    @property
+    def num_cells(self) -> int:
+        """Return the number of cells."""
+        return self.species[0].num_cells
+
+    @cached_property
+    def inv(self) -> list[Array]:
+        """Return ``1 / (2 eps^2)`` of every species, per cell."""
+        return [0.5 / width**2 for width in self.widths]
+
+    @cached_property
+    def soft(self) -> dict[tuple[int, int], Array]:
+        """Return the softening length squared of every pair of species, per cell."""
+        return {
+            (i, j): (self.softening * xp.minimum(self.widths[i], self.widths[j])) ** 2
+            for i, j in self.pairs
+        }
+
+    @cached_property
+    def scale(self) -> list[Array]:
+        """Return the Gaussian width of the cell of every marker."""
+        return [w[s.keys] for w, s in zip(self.widths, self.species, strict=True)]
+
+    @cached_property
+    def moments(self) -> list[tuple[Array, Array, Array]]:
+        """Return the weight, mean velocity and squared spread of each species, per cell.
+
+        The spread is that of the three components together.
+        """
+        out = []
+        for s, v in zip(self.species, self.start, strict=True):
+
+            def total(values: Array, keys: Array = s.keys) -> Array:
+                return xp.bincount(keys, weights=values, minlength=self.num_cells)
+
+            weight = total(s.weights)
+            safe = xp.where(weight > 0.0, weight, 1.0)
+            mean = xp.stack([total(s.weights * v[d]) / safe for d in range(3)])
+            spread = total(s.weights * xp.sum((v - mean[:, s.keys]) ** 2, axis=0))
+            out.append((weight, mean, spread / safe))
+        return out
+
+    def restrict(self, chosen: Array) -> tuple[_Step, list[Array]]:
+        """Return the step of the ``chosen`` cells and the indices of their markers."""
+        parts = [_subset(s, chosen) for s in self.species]
+        index = [i for _, i in parts]
+        step = _Step(
+            [part for part, _ in parts],
+            self.pairs,
+            self.dt,
+            self.scheme,
+            self.coef[chosen],
+            [width[chosen] for width in self.widths],
+            [alpha[chosen] for alpha in self.alphas],
+            self.softening,
+            [v[:, i] for v, i in zip(self.start, index, strict=True)],
+            [f[i] for f, i in zip(self.start_density, index, strict=True)],
+        )
+        return step, index
+
+    def scores(self, velocities: list[Array]) -> tuple[list[Array], list[Array]]:
+        """Return the densities and scores of every species at ``velocities``."""
+        densities = [
+            _density(s, v, a, alpha)
+            for s, v, a, alpha in zip(
+                self.species, velocities, self.inv, self.alphas, strict=True
+            )
+        ]
+        return densities, [
+            _score(s, v, a, f)
+            for s, v, a, f in zip(
+                self.species, velocities, self.inv, densities, strict=True
+            )
+        ]
+
+    def move(self, velocities: list[Array], score: list[Array]) -> list[Array]:
+        """Return ``start`` moved by ``dt`` at the rate of ``velocities``."""
+        scaled = [g / s.mass for g, s in zip(score, self.species, strict=True)]
+        moved = [v.copy() for v in self.start]
+        drifts = _drifts(self.species, self.pairs, velocities, scaled, self.soft)
+        for i, j in self.pairs:
+            a = self.species[i]
+            moved[i] -= (self.dt / a.mass) * self.coef[a.keys] * drifts[i, j]
+        return moved
+
+    def image(
+        self, current: list[Array]
+    ) -> tuple[list[Array], list[Array], list[Array]]:
+        """Return the fixed-point map of ``current``, and the velocities and scores it used."""
+        middle = [0.5 * (v0 + v1) for v0, v1 in zip(self.start, current, strict=True)]
+        score = self.scores(middle)[1]
+        if self.scheme == "discrete_gradient":
+            score = _gonzalez(
+                self.species,
+                self.start,
+                current,
+                score,
+                self.start_density,
+                self.inv,
+                self.alphas,
+            )
+        return self.move(middle, score), middle, score
+
+
+def _dot(a: Array, b: Array) -> Array:
+    """Return the scalar product of the vectors of every marker, ``(N,)``."""
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+class _Blocks:
+    r"""The 3 x 3 block of every marker in the Jacobian of the fixed point, inverted.
+
+    A marker much faster to scatter than the rest, such as a slow electron among ions,
+    limits the convergence of the whole cell. Its drift off another species ``b`` is
+    nearly that off one body of the weight ``W_b`` at the mean velocity of ``b``,
+    ``F(v) = -K Q(v - u_b) g`` with ``g`` its score over its mass, whose derivative at
+    a fixed ``g`` is known: no pair sums. Dividing the residual by ``1 - dt/2 dF/dv``
+    solves that part of the step; the solution of the step does not change. The
+    collisions within a species are left out (the marker is one of the many there).
+
+    With ``u = v - u_b``, ``r^2`` its softened square and ``s = K dt / (2 r^3)`` the
+    block is a multiple of the identity plus two outer products,
+
+    ``(1 - s u.g) I + s (2 - 3 u^2 / r^2) g u^T + u (3 s u.g / r^2 u - s g)^T``,
+
+    so Woodbury's identity inverts it with a few products per marker. A step has at
+    most two species, so a marker has at most one other species.
+    """
+
+    def __init__(
+        self, step: _Step, velocities: list[Array], score: list[Array]
+    ) -> None:
+        self.parts: list[tuple[Array, ...] | None] = [None] * len(step.species)
+        for i, j in step.pairs:
+            if i == j:
+                continue
+            a = step.species[i]
+            g = score[i] / a.mass
+            weight, mean, spread = step.moments[j]
+            u = velocities[i] - mean[:, a.keys]
+            uu, ug, gg = _dot(u, u), _dot(u, g), _dot(g, g)
+            r2 = uu + (step.soft[i, j] + spread)[a.keys]
+            r2 = xp.where(r2 > 0.0, r2, 1.0)  # at the mean of a single marker
+            s = (0.5 * step.dt / a.mass * step.coef * weight)[a.keys] / (
+                r2 * xp.sqrt(r2)
+            )
+            # the block is alpha I + g (c u)^T + u (d u - s g)^T
+            alpha = 1.0 - s * ug
+            c = s * (2.0 - 3.0 * uu / r2)
+            d = 3.0 * s * ug / r2
+            k00, k01 = alpha + c * ug, c * uu
+            k10, k11 = d * ug - s * gg, alpha + d * uu - s * ug
+            det = alpha * (k00 * k11 - k01 * k10)
+            safe = xp.abs(det) > MIN_DETERMINANT
+            inverse = xp.where(safe, 1.0 / xp.where(safe, det, 1.0), 0.0)
+            self.parts[i] = (
+                u,
+                g,
+                xp.where(safe, 1.0 / xp.where(safe, alpha, 1.0), 1.0),
+                (k01 * d - k11 * c) * inverse,
+                -k01 * s * inverse,
+                (k10 * c - k00 * d) * inverse,
+                k00 * s * inverse,
+            )
+
+    def solve(self, residual: list[Array]) -> list[Array]:
+        """Return the residual of every species divided by its blocks."""
+        out = []
+        for part, f in zip(self.parts, residual, strict=True):
+            if part is None:
+                out.append(f)
+                continue
+            u, g, scale, g_u, g_g, u_u, u_g = part
+            uf, gf = _dot(u, f), _dot(g, f)
+            out.append(
+                scale * f + g * (g_u * uf + g_g * gf) + u * (u_u * uf + u_g * gf)
+            )
+        return out
+
+
+def _cell_max(species: Sequence[CellMarkers], values: Sequence[Array | None]) -> Array:
+    """Return the largest value of the markers of every cell.
+
+    0 for an empty cell, infinite for a cell with a value that is not a number.
+    """
+    out = xp.zeros(species[0].num_cells)
+    for s, value in zip(species, values, strict=True):
+        if value is not None:
+            xp.maximum.at(out, s.keys, xp.where(xp.isnan(value), float("inf"), value))
+    return out
+
+
+def _iterate(
+    step: _Step,
+    current: list[Array],
+    tolerance: float,
+    max_iterations: int,
+    acceleration: int,
+) -> tuple[list[Array], int, Array]:
+    """Solve the step by fixed-point iteration from ``current``, every cell on its own.
+
+    A cell is finished when it has converged or when its change has not fallen for
+    `STALL` iterations: its velocities are taken then. The finished cells leave the
+    evaluations, at once or, where fewer cells would need the kernels that evaluate
+    every pair twice (`_pairwise`), when at most half of the cells are left. Returns the end velocities, the number of evaluations and the last change of
+    every cell in Gaussian widths, 0 where the cell converged.
+    """
+    result = [v.copy() for v in current]
+    failure = xp.zeros(step.num_cells)
+    cells = xp.arange(step.num_cells)
+    index = [xp.arange(v.shape[1]) for v in current]
+    previous = best = xp.full(step.num_cells, float("inf"))
+    best_at = xp.zeros(step.num_cells, dtype=xp.int64)
+    finished = xp.zeros(step.num_cells, dtype=bool)
+    history_f: list[list[Array]] = []
+    history_g: list[list[Array]] = []
+    last: tuple[list[Array], list[Array]] | None = None
+    evaluations = 0
+    while not xp.all(finished):
+        new, middle, score = step.image(current)
+        evaluations += 1
+        raw = [n - c for n, c in zip(new, current, strict=True)]
+        # the residual of the fixed point, in Gaussian widths
+        change = _cell_max(
+            step.species,
+            [
+                xp.max(xp.abs(f), axis=0) / w if f.shape[1] else None
+                for f, w in zip(raw, step.scale, strict=True)
+            ],
+        )
+        converged = (change <= tolerance) | (
+            (change < ROUND_OFF) & (change >= 0.5 * previous)
+        )
+        best_at = xp.where(change < best, evaluations, best_at)
+        best = xp.minimum(change, best)
+        done = converged | (evaluations - best_at >= STALL)
+        if evaluations >= max_iterations:
+            done = xp.ones_like(done)
+        done = done & ~finished
+        if xp.any(done):
+            failure[cells[done]] = xp.where(converged, 0.0, change)[done]
+            # the image, not the iterate: only the map keeps momentum to round-off
+            for r, i, s, n in zip(result, index, step.species, new, strict=True):
+                chosen = done[s.keys]
+                r[:, i[chosen]] = n[:, chosen]
+            finished = finished | done
+        left = int(xp.sum(~finished))
+        if left == 0:
+            break
+        first = step.species[0]
+        if left < step.num_cells and (
+            2 * left <= step.num_cells or _pairwise(first, left) == _pairwise(first)
+        ):
+            stay = ~finished
+            step, kept = step.restrict(stay)
+
+            def keep(values: list[Array], kept: list[Array] = kept) -> list[Array]:
+                return [v[:, i] for v, i in zip(values, kept, strict=True)]
+
+            current, raw = keep(current), keep(raw)
+            middle, score = keep(middle), keep(score)
+            history_f = [keep(f) for f in history_f]
+            history_g = [keep(g) for g in history_g]
+            if last is not None:
+                last = (keep(last[0]), keep(last[1]))
+            index = [i[k] for i, k in zip(index, kept, strict=True)]
+            cells, change, finished = cells[stay], change[stay], finished[stay]
+            best, best_at = best[stay], best_at[stay]
+        update = _Blocks(step, middle, score).solve(raw)
+        image = [c + f for c, f in zip(current, update, strict=True)]
+        residual = [f / w for f, w in zip(update, step.scale, strict=True)]
+        if last is not None and acceleration > 0:
+            history_f.append([f - g for f, g in zip(residual, last[0], strict=True)])
+            history_g.append([f - g for f, g in zip(image, last[1], strict=True)])
+            history_f, history_g = history_f[-acceleration:], history_g[-acceleration:]
+        previous = change
+        last = (residual, image)
+        current = (
+            _anderson(step.species, residual, image, history_f, history_g)
+            if history_f
+            else image
+        )
+    return result, evaluations, failure
+
+
 def _implicit(
     species: Sequence[CellMarkers],
     pairs: Sequence[tuple[int, int]],
@@ -564,122 +882,62 @@ def _implicit(
     """Move the markers by one implicit step; return the evaluations and the worst change.
 
     The change is 0 when every cell converged. The cells that do not converge (in
-    ``max_iterations``, or when the change has not fallen for `STALL` iterations) are
+    ``max_iterations``, or when their change has not fallen for `STALL` iterations) are
     taken again from their start as two half steps, at most ``halvings`` times over;
-    the other cells keep their converged velocities.
+    the other cells keep their converged velocities. A cell with velocities or rates
+    that are not finite is not taken again; its change is infinite.
     """
-    inv = [0.5 / width**2 for width in widths]
-    soft = {
-        (i, j): (softening * xp.minimum(widths[i], widths[j])) ** 2 for i, j in pairs
-    }
-    num_cells = species[0].num_cells
-
-    def scores(velocities: list[Array]) -> tuple[list[Array], list[Array]]:
-        densities = [
-            _density(s, v, a, alpha)
-            for s, v, a, alpha in zip(species, velocities, inv, alphas, strict=True)
-        ]
-        return densities, [
-            _score(s, v, a, f)
-            for s, v, a, f in zip(species, velocities, inv, densities, strict=True)
-        ]
-
-    def step(velocities: list[Array], score: list[Array]) -> list[Array]:
-        """Return ``start`` moved by ``dt`` at the rate of ``velocities``."""
-        scaled = [g / s.mass for g, s in zip(score, species, strict=True)]
-        moved = [v.copy() for v in start]
-        drifts = _drifts(species, pairs, velocities, scaled, soft)
-        for i, j in pairs:
-            a = species[i]
-            moved[i] -= (dt / a.mass) * coef[a.keys] * drifts[i, j]
-        return moved
-
     start = [s.velocities.copy() for s in species]
-    start_density, start_score = scores(start)
-    if scheme == "explicit":
-        for s, v in zip(species, step(start, start_score), strict=True):
-            s.velocities[...] = v
-        return 1, 0.0
-    scale = [width[s.keys] for width, s in zip(widths, species, strict=True)]
-    current = step(start, start_score)
+    step = _Step(
+        list(species),
+        pairs,
+        dt,
+        scheme,
+        coef,
+        list(widths),
+        list(alphas),
+        softening,
+        start,
+        [],
+    )
+    step.start_density, score = step.scores(start)
+    moved = step.move(start, score)
     evaluations = 1
-    unconverged = xp.ones(num_cells, dtype=bool)
-    change = previous = best = float("inf")
-    best_at = 0
-    history_f: list[list[Array]] = []
-    history_g: list[list[Array]] = []
-    last_f: list[Array] | None = None
-    last_g: list[Array] | None = None
-    while evaluations < max_iterations:
-        middle = [0.5 * (v0 + v1) for v0, v1 in zip(start, current, strict=True)]
-        score = scores(middle)[1]
-        if scheme == "discrete_gradient":
-            score = _gonzalez(
-                species, start, current, score, start_density, inv, list(alphas)
-            )
-        new = step(middle, score)
-        evaluations += 1
-        # the residual of the fixed point, in Gaussian widths
-        residual = [(n - c) / w for n, c, w in zip(new, current, scale, strict=True)]
-        change = max(
-            (float(xp.max(xp.abs(f))) if f.shape[1] else 0.0) for f in residual
-        )
-        if ROUND_OFF > change >= 0.5 * previous:
-            unconverged = xp.zeros(num_cells, dtype=bool)
-        else:
-            # the cells with a marker still moving by more than the tolerance
-            outside = sum(
-                xp.bincount(
-                    s.keys,
-                    weights=xp.max(xp.abs(f), axis=0) > tolerance,
-                    minlength=num_cells,
-                )
-                for s, f in zip(species, residual, strict=True)
-            )
-            unconverged = outside > 0
-        previous = change
-        if change < best:
-            best, best_at = change, evaluations
-        if not xp.any(unconverged) or evaluations - best_at >= STALL:
-            current = new
-            break
-        if acceleration == 0:
-            current = new
-            continue
-        if last_f is not None and last_g is not None:
-            history_f.append([f - lf for f, lf in zip(residual, last_f, strict=True)])
-            history_g.append([g - lg for g, lg in zip(new, last_g, strict=True)])
-            if len(history_f) > acceleration:
-                history_f.pop(0)
-                history_g.pop(0)
-        last_f, last_g = residual, new
-        current = (
-            _anderson(species, residual, new, history_f, history_g)
-            if history_f
-            else new
-        )
-    for s, v in zip(species, current, strict=True):
-        s.velocities[...] = v
-    if not xp.any(unconverged):
+    if scheme == "explicit":
+        for s, v in zip(species, moved, strict=True):
+            s.velocities[...] = v
         return evaluations, 0.0
+    blocks = _Blocks(step, start, score)
+    kick = blocks.solve([v - v0 for v, v0 in zip(moved, start, strict=True)])
+    current = [v0 + d for v0, d in zip(start, kick, strict=True)]
+    end, more, failure = _iterate(
+        step, current, tolerance, max_iterations - 1, acceleration
+    )
+    evaluations += more
+    for s, v in zip(species, end, strict=True):
+        s.velocities[...] = v
     if halvings == 0:
+        return evaluations, float(xp.max(failure)) if failure.shape[0] else 0.0
+    # shorter steps do not help a cell whose rates are not numbers from the start
+    lost = _cell_max(species, [1.0 * ~xp.all(xp.isfinite(v), axis=0) for v in moved])
+    halved = (failure > 0.0) & (lost == 0.0)
+    change = float("inf") if xp.any(lost > 0.0) else 0.0
+    if not xp.any(halved):
         return evaluations, change
     # a marker too fast to resolve, e.g. a slow electron among ions: the cells that
     # did not converge take two half steps from their start
-    parts = [_subset(s, unconverged) for s in species]
-    for (part, index), v0 in zip(parts, start, strict=True):
-        part.velocities[...] = v0[:, index]
-    sub = [part for part, _ in parts]
-    change = 0.0
+    parts = [_subset(s, halved) for s in species]
+    for (part, i), v0 in zip(parts, start, strict=True):
+        part.velocities[...] = v0[:, i]
     for _ in range(2):
         more, worst = _implicit(
-            sub,
+            [part for part, _ in parts],
             pairs,
-            coef[unconverged],
+            coef[halved],
             0.5 * dt,
             scheme,
-            [width[unconverged] for width in widths],
-            [alpha[unconverged] for alpha in alphas],
+            [width[halved] for width in widths],
+            [alpha[halved] for alpha in alphas],
             softening,
             tolerance,
             max_iterations,
@@ -688,8 +946,8 @@ def _implicit(
         )
         evaluations += more
         change = max(change, worst)
-    for s, (part, index) in zip(species, parts, strict=True):
-        s.velocities[:, index] = part.velocities
+    for s, (part, i) in zip(species, parts, strict=True):
+        s.velocities[:, i] = part.velocities
     return evaluations, change
 
 
@@ -718,6 +976,10 @@ def _collide(
     """
     if scheme not in SCHEMES:
         raise ValueError(f"scheme must be one of {SCHEMES}, got {scheme!r}")
+    if scheme != "explicit" and max_iterations < 2:
+        raise ValueError("an implicit step needs max_iterations of at least 2")
+    if any(cells.weights.shape[0] == 0 for cells in species):
+        return 0  # nothing to collide with, e.g. on a rank without markers
     evaluations, change = _implicit(
         species,
         pairs,
@@ -856,7 +1118,7 @@ def collide_intra(
         tolerance: The fixed-point iteration stops when no velocity changes by more
             than this fraction of its cell's Gaussian width, or when the change stops
             falling below `ROUND_OFF`.
-        max_iterations: The most evaluations of the bracket in one step; a
+        max_iterations: The most evaluations of the bracket in one step, at least 2; a
             `RuntimeWarning` if the iteration has not converged by then in the
             shortest half step.
         acceleration: The depth of Anderson's acceleration of the fixed-point
@@ -868,12 +1130,12 @@ def collide_intra(
             and of the Gaussian width.
 
     Returns:
-        The number of evaluations of the bracket, those of the half steps of a
-        few cells included.
+        The number of evaluations of the bracket, also those that cover only the
+        cells still iterating or in half steps.
 
     Raises:
-        ValueError: If the velocities do not have three components or ``scheme`` is
-            unknown.
+        ValueError: If the velocities do not have three components, ``scheme`` is
+            unknown or ``max_iterations`` is below 2 for an implicit one.
     """
     eps, alpha = _smoothing(cells, width, self_weight, temperature_floor)
     coef = _cell_coef(cells, cells, cell_volume, coulomb_log, temperature_floor)
@@ -932,7 +1194,7 @@ def collide_inter(
         tolerance: The fixed-point iteration stops when no velocity changes by more
             than this fraction of its cell's Gaussian width, or when the change stops
             falling below `ROUND_OFF`.
-        max_iterations: The most evaluations of the bracket in one step; a
+        max_iterations: The most evaluations of the bracket in one step, at least 2; a
             `RuntimeWarning` if the iteration has not converged by then in the
             shortest half step.
         acceleration: The depth of Anderson's acceleration of the fixed-point
@@ -944,12 +1206,13 @@ def collide_inter(
             and of the Gaussian widths.
 
     Returns:
-        The number of evaluations of the bracket, those of the half steps of a
-        few cells included.
+        The number of evaluations of the bracket, also those that cover only the
+        cells still iterating or in half steps.
 
     Raises:
         ValueError: If the velocities do not have three components, the species are
-            sorted into different cells or ``scheme`` is unknown.
+            sorted into different cells, ``scheme`` is unknown or ``max_iterations``
+            is below 2 for an implicit one.
     """
     if a.num_cells != b.num_cells:
         raise ValueError("both species must be sorted into the same cells")
