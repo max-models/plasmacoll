@@ -738,11 +738,14 @@ class _Blocks:
 
 
 def _cell_max(species: Sequence[CellMarkers], values: Sequence[Array | None]) -> Array:
-    """Return the largest value of the markers of every cell (0 for an empty cell)."""
+    """Return the largest value of the markers of every cell.
+
+    0 for an empty cell, infinite for a cell with a value that is not a number.
+    """
     out = xp.zeros(species[0].num_cells)
     for s, value in zip(species, values, strict=True):
         if value is not None:
-            xp.maximum.at(out, s.keys, value)
+            xp.maximum.at(out, s.keys, xp.where(xp.isnan(value), float("inf"), value))
     return out
 
 
@@ -798,9 +801,7 @@ def _iterate(
             history_g.append([f - g for f, g in zip(image, last[1], strict=True)])
             history_f, history_g = history_f[-acceleration:], history_g[-acceleration:]
         if xp.any(done):
-            # a change that is not a number is a failure too
-            open_change = xp.where(xp.isnan(change), float("inf"), change)
-            failure[cells[done]] = xp.where(converged, 0.0, open_change)[done]
+            failure[cells[done]] = xp.where(converged, 0.0, change)[done]
             for r, i, s, n in zip(result, index, step.species, new, strict=True):
                 chosen = done[s.keys]
                 r[:, i[chosen]] = n[:, chosen]
@@ -846,7 +847,8 @@ def _implicit(
     The change is 0 when every cell converged. The cells that do not converge (in
     ``max_iterations``, or when their change has not fallen for `STALL` iterations) are
     taken again from their start as two half steps, at most ``halvings`` times over;
-    the other cells keep their converged velocities.
+    the other cells keep their converged velocities. A cell with velocities or rates
+    that are not finite is not taken again; its change is infinite.
     """
     start = [s.velocities.copy() for s in species]
     step = _Step(
@@ -879,15 +881,17 @@ def _implicit(
         s.velocities[...] = v
     if halvings == 0:
         return evaluations, float(xp.max(failure)) if failure.shape[0] else 0.0
-    halved = failure > 0.0
+    # shorter steps do not help a cell whose rates are not numbers from the start
+    lost = _cell_max(species, [1.0 * ~xp.all(xp.isfinite(v), axis=0) for v in moved])
+    halved = (failure > 0.0) & (lost == 0.0)
+    change = float("inf") if xp.any(lost > 0.0) else 0.0
     if not xp.any(halved):
-        return evaluations, 0.0
+        return evaluations, change
     # a marker too fast to resolve, e.g. a slow electron among ions: the cells that
     # did not converge take two half steps from their start
     parts = [_subset(s, halved) for s in species]
     for (part, i), v0 in zip(parts, start, strict=True):
         part.velocities[...] = v0[:, i]
-    change = 0.0
     for _ in range(2):
         more, worst = _implicit(
             [part for part, _ in parts],
@@ -935,6 +939,10 @@ def _collide(
     """
     if scheme not in SCHEMES:
         raise ValueError(f"scheme must be one of {SCHEMES}, got {scheme!r}")
+    if scheme != "explicit" and max_iterations < 2:
+        raise ValueError("an implicit step needs max_iterations of at least 2")
+    if any(cells.weights.shape[0] == 0 for cells in species):
+        return 0  # nothing to collide with, e.g. on a rank without markers
     evaluations, change = _implicit(
         species,
         pairs,
@@ -1073,7 +1081,7 @@ def collide_intra(
         tolerance: The fixed-point iteration stops when no velocity changes by more
             than this fraction of its cell's Gaussian width, or when the change stops
             falling below `ROUND_OFF`.
-        max_iterations: The most evaluations of the bracket in one step; a
+        max_iterations: The most evaluations of the bracket in one step, at least 2; a
             `RuntimeWarning` if the iteration has not converged by then in the
             shortest half step.
         acceleration: The depth of Anderson's acceleration of the fixed-point
@@ -1089,8 +1097,8 @@ def collide_intra(
         cells still iterating or in half steps.
 
     Raises:
-        ValueError: If the velocities do not have three components or ``scheme`` is
-            unknown.
+        ValueError: If the velocities do not have three components, ``scheme`` is
+            unknown or ``max_iterations`` is below 2 for an implicit one.
     """
     eps, alpha = _smoothing(cells, width, self_weight, temperature_floor)
     coef = _cell_coef(cells, cells, cell_volume, coulomb_log, temperature_floor)
@@ -1149,7 +1157,7 @@ def collide_inter(
         tolerance: The fixed-point iteration stops when no velocity changes by more
             than this fraction of its cell's Gaussian width, or when the change stops
             falling below `ROUND_OFF`.
-        max_iterations: The most evaluations of the bracket in one step; a
+        max_iterations: The most evaluations of the bracket in one step, at least 2; a
             `RuntimeWarning` if the iteration has not converged by then in the
             shortest half step.
         acceleration: The depth of Anderson's acceleration of the fixed-point
@@ -1166,7 +1174,8 @@ def collide_inter(
 
     Raises:
         ValueError: If the velocities do not have three components, the species are
-            sorted into different cells or ``scheme`` is unknown.
+            sorted into different cells, ``scheme`` is unknown or ``max_iterations``
+            is below 2 for an implicit one.
     """
     if a.num_cells != b.num_cells:
         raise ValueError("both species must be sorted into the same cells")

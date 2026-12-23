@@ -658,7 +658,82 @@ def test_the_blocks_are_the_derivative_of_the_drift_off_one_body():
         matrix[:, d] -= 0.5 * (ends[0] - ends[1])[:, 0] / 2.0
     blocks = landau._Blocks(step(start), [start, b.velocities], [score, still])
     assert np.max(np.abs(matrix - np.eye(3))) > 0.01
-    np.testing.assert_allclose(blocks.rows[0][:, :, 0] @ matrix, np.eye(3), atol=1e-6)
+    rows = blocks.rows[0]
+    assert rows is not None
+    np.testing.assert_allclose(rows[:, :, 0] @ matrix, np.eye(3), atol=1e-6)
+
+
+@pytest.mark.parametrize("coulomb_log", [LOG, None])
+@pytest.mark.parametrize("scheme", landau.SCHEMES)
+def test_a_species_without_markers_changes_nothing(scheme, coulomb_log):
+    for counts_e, counts_i in ([20, 5], [0, 0]), ([0, 0], [20, 5]), ([0, 0], [0, 0]):
+        a, b = _hipims_cells(3, counts_e, counts_i)
+        before_a, before_b = a.velocities.copy(), b.velocities.copy()
+        assert collide_inter(a, b, 1e-10, 4e-6, coulomb_log, scheme) == 0
+        np.testing.assert_array_equal(a.velocities, before_a)
+        np.testing.assert_array_equal(b.velocities, before_b)
+    empty = _hipims_cells(3, [0, 0], [0, 0])[0]
+    assert collide_intra(empty, 1e-10, 4e-6, coulomb_log, scheme) == 0
+
+
+def test_a_nearly_singular_block_is_not_divided_by():
+    """One electron with ever larger scores: the determinant passes through zero."""
+    a, b = _hipims_cells(2, [1], [1])
+    a.velocities[:, 0] = [3e5, -1e5, 2e5]
+    score = np.array([[2e-6], [1e-6], [-3e-6]])
+    coef = np.full(1, landau_coefficient(-E, E, LOG) / 4e-6 * 250)
+    widths = [np.full(1, 4e5), np.full(1, 5e2)]
+    skipped = 0
+    for factor in np.linspace(-200.0, 200.0, 2001):
+        step = landau._Step(
+            [a, b],
+            [(0, 1), (1, 0)],
+            1e-10,
+            "midpoint",
+            coef,
+            widths,
+            [np.ones(1), np.ones(1)],
+            0.1,
+            [a.velocities, b.velocities],
+            [],
+        )
+        velocities = [a.velocities, b.velocities]
+        blocks = landau._Blocks(step, velocities, [factor * score, np.zeros((3, 1))])
+        rows = blocks.rows[0]
+        assert rows is not None
+        inverse = rows[:, :, 0]
+        if factor != 0.0 and np.array_equal(inverse, np.eye(3)):
+            skipped += 1
+        else:
+            assert abs(np.linalg.det(inverse)) < 1.0 / landau.MIN_DETERMINANT
+    assert 0 < skipped < 1000
+
+
+def test_converged_cells_leave_the_evaluations(monkeypatch):
+    """The last evaluations cover fewer markers, and every cell ends as when alone."""
+    counts = [60, 60, 60, 60]
+    a, b = _hipims_cells(6, counts, counts)
+    start_a, start_b = a.velocities.copy(), b.velocities.copy()
+    sizes, drifts = [], landau._drifts
+
+    def counted(species, *args):
+        sizes.append(species[0].weights.shape[0])
+        return drifts(species, *args)
+
+    monkeypatch.setattr(landau, "_drifts", counted)
+    collide_inter(a, b, 1e-10, 4e-6, LOG, width=(4e5, 5e2), halvings=0)
+    assert sizes[0] == 240
+    assert 0 < sizes[-1] < 240
+    assert sizes == sorted(sizes, reverse=True)
+    for cell in range(4):
+        own = slice(60 * cell, 60 * (cell + 1))
+        one_a, one_b = _hipims_cells(6, [60], [60])
+        one_a.velocities[...] = start_a[:, own]
+        one_b.velocities[...] = start_b[:, own]
+        collide_inter(one_a, one_b, 1e-10, 4e-6, LOG, width=(4e5, 5e2), halvings=0)
+        np.testing.assert_allclose(
+            a.velocities[:, own], one_a.velocities, rtol=0, atol=1e-8 * 4e5
+        )
 
 
 def test_cells_without_one_of_the_species_do_not_change():
@@ -680,6 +755,31 @@ def test_cells_without_one_of_the_species_do_not_change():
         rtol=0,
         atol=1e-12 * np.max(np.abs(momentum)),
     )
+
+
+def test_a_cell_that_is_not_a_number_takes_no_half_steps():
+    electrons, ions = _hipims_cells(6, [40, 40], [40, 40])
+    clean_e, clean_i = _hipims_cells(6, [40, 40], [40, 40])
+    electrons.velocities[0, 3] = float("nan")
+    args = (1e-10, 4e-6)
+    clean = collide_inter(clean_e, clean_i, *args, coulomb_log=10.0)
+    with pytest.warns(RuntimeWarning, match="last change inf"):
+        evaluations = collide_inter(electrons, ions, *args, coulomb_log=10.0)
+    # one stalled solve, not one per half step
+    assert evaluations <= clean + landau.STALL + 1
+    other = electrons.keys == 1
+    np.testing.assert_allclose(
+        xp.to_numpy(electrons.velocities[:, other]),
+        xp.to_numpy(clean_e.velocities[:, other]),
+        rtol=1e-9,
+    )
+
+
+@pytest.mark.parametrize("scheme", ["midpoint", "discrete_gradient"])
+def test_an_implicit_step_needs_two_evaluations(scheme):
+    cells = _electrons(1)
+    with pytest.raises(ValueError, match="at least 2"):
+        collide_intra(cells, 1e-10, 1e-6, scheme=scheme, max_iterations=1)
 
 
 @pytest.mark.parametrize("inter", [False, True])

@@ -10,7 +10,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   marker is divided by its own 3 x 3 block of the Jacobian (the drift off the other species taken
   as one body), and each cell leaves the iteration when it has converged. The solution, the
   conservation and the collisions within a species are unchanged. On the HiPIMS cell (8 cells of
-  250 electrons and 250 Ar+) 6.6 evaluations per electron-ion step instead of 7.8.
+  250 electrons and 250 Ar+) 6.6 evaluations per electron-ion step instead of 7.8. A
+  cell whose velocities are not finite now gives the warning and takes no half steps, a species
+  without markers (e.g. on one rank) is left alone, and an implicit step needs
+  `max_iterations >= 2`.
 - The units helpers moved to the plasma-params package (`plasma_params.units`); `plasmacoll.units`
   and the `units` extra are gone.
 
