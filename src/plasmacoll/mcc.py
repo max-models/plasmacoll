@@ -2240,6 +2240,15 @@ class MonteCarloCollisions:
         """Return the random generator of the operator."""
         return self._rng
 
+    @property
+    def generators(self) -> list[Any]:
+        """Return every generator the operator draws from, to save and restore a run.
+
+        The second is a NumPy one that draws the candidates on the host for
+        markers on a GPU.
+        """
+        return [self._rng, self._candidate_rng]
+
 
 _KERNEL_KINDS = {"elastic": 0, "excitation": 0, "backscatter": 1, "ionization": 2}
 

@@ -18,6 +18,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the `units` extra are gone.
 
 ### Added
+- `MonteCarloCollisions.generators`: every random generator the operator draws from, so that a run
+  can be saved and go on with the same collisions.
 - `MCCDiagnostics.weights`: the physical events per process of an MCC step, the summed weights
   of the markers that collided, beside the marker `counts`; filled on the fused kernel (CPU and
   CUDA: the `mcc_collide` kernel takes a `weight_sums` array after `counts`), the per-process
