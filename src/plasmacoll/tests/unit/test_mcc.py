@@ -963,3 +963,34 @@ def test_collide_species_collects_untracked_products() -> None:
     ions = xp.concatenate([batch.positions for batch in untracked["He+"]])
     assert ions.shape == (200, 1)
     assert bool(xp.allclose(ions, 0.5))
+
+
+def test_the_generators_are_all_the_operator_draws_from() -> None:
+    """Two operators of other seeds collide alike once their generators have one state."""
+
+    def build(seed):
+        return operator(
+            [CollisionProcess("elastic", "gas", constant(1.0e-19))],
+            {"e": M_E},
+            density=1.0e20,
+            seed=seed,
+        )
+
+    first, second = build(1), build(2)
+    velocities = beam(2000, 10.0, M_E)
+    dt = 0.3 / (1.0e20 * 1.0e-19 * speed_for(10.0, M_E))
+    first.collide("e", _origin(2000), velocities.copy(), _ones(2000), dt)
+    assert len(second.generators) == 2 and second.generators[0] is second.rng
+    owned = [value for name, value in vars(first).items() if name.endswith("_rng")]
+    assert {id(g) for g in owned} == {id(g) for g in first.generators}
+    if xp.is_gpu(velocities):
+        pytest.skip("the state of a CuPy generator is cunumpy's")
+    for mine, theirs in zip(second.generators, first.generators, strict=True):
+        mine.bit_generator.state = theirs.bit_generator.state
+    results = [
+        mcc.collide("e", _origin(2000), velocities.copy(), _ones(2000), dt)
+        for mcc in (first, second)
+    ]
+    counts = [result.diagnostics.counts for result in results]
+    assert counts[0] == counts[1] and sum(counts[0].values()) > 0
+    assert np.array_equal(results[0].velocities, results[1].velocities)
