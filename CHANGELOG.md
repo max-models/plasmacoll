@@ -18,6 +18,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the `units` extra are gone.
 
 ### Added
+- The live demo page of the docs shows cross sections of e + H2 and their Maxwellian rate
+  coefficients against the electron temperature.
 - `MonteCarloCollisions.generators`: every random generator the operator draws from, so that a run
   can be saved and go on with the same collisions.
 - `MCCDiagnostics.weights`: the physical events per process of an MCC step, the summed weights

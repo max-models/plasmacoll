@@ -1,14 +1,19 @@
 ---
 title: Live demo
-description: The energy distribution of electrons in hydrogen, solved in your browser.
+description: Electrons in hydrogen, computed in your browser.
 ---
 
 import PyodideDemo from '@max-models/maxpages/components/PyodideDemo.astro';
 import code from '../../../components/plasmacoll_demo.py?raw';
+import ratesCode from '../../../components/rates_demo.py?raw';
 
 This page runs plasmacoll in your browser with [Pyodide](https://pyodide.org) (Python compiled
-to WebAssembly): nothing is installed and nothing is sent to a server. Each slider solves the
-two-term Boltzmann equation for electrons in molecular hydrogen again.
+to WebAssembly): nothing is installed and nothing is sent to a server. The two demos are about
+electrons in molecular hydrogen.
+
+## Energy distribution
+
+Each slider solves the two-term Boltzmann equation again.
 
 <PyodideDemo
 	code={code}
@@ -64,3 +69,40 @@ print(solution.mean_energy, solution.rate_coefficients["ionization"])
 
 See the [two-term Boltzmann example](/plasmacoll/examples/07-two-term-boltzmann/) for the
 method and its checks.
+
+## Rate coefficients
+
+The cross section of one process against energy, and its rate coefficient
+`plasmacoll.rates.rate_coefficient` over a Maxwellian of electrons against their temperature,
+with the temperature of the slider marked. The fits are those of the demo above.
+
+<PyodideDemo
+	code={ratesCode}
+	controls={[
+		{
+			name: 'process',
+			label: 'Process',
+			options: [
+				'ionization',
+				'excitation b 3Σu',
+				'excitation B 1Σu',
+				'excitation C 1Πu',
+				'elastic (momentum transfer)',
+			],
+			value: 'ionization',
+		},
+		{ name: 'temperature', label: 'Electron temperature', min: -1, max: 2, value: 10, log: true, unit: 'eV' },
+	]}
+	captions={[
+		'Cross section of the process on H₂(v=0). For elastic scattering the dotted lines bound the range of the fit.',
+		'Maxwellian rate coefficient, with the temperature of the slider marked.',
+	]}
+/>
+
+- The elastic fit of Park et al. reproduces data from 0.1 to 250 eV, and the integral over the
+  Maxwellian also takes it outside. About 20 % of the rate comes from there at 0.1 eV, 3 % at
+  0.3 eV, under 1 % from 1 to 30 eV and 2 % at 100 eV.
+- For the excitations and the ionization the package records no range of validity of the fits
+  of Janev, Reiter and Samm. They are used up to 10 keV.
+- A rate below 1e-30 m³/s is not drawn. The integral stops at 60 times the temperature, so a
+  process with its threshold above that has a rate of exactly zero.
