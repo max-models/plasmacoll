@@ -31,7 +31,9 @@ process's ``scattering`` model about the incident direction:
     the neutral's velocity. If the incident species is not the product
     electron (ion impact, ``A+ + B -> A+ + B+ + e``), the secondary electron
     takes its share of the centre-of-mass energy and is emitted isotropically,
-    and the incident ion keeps its direction with the remaining energy.
+    and the incident ion keeps its direction with the remaining energy. With
+    ``energy_sharing="rudd"`` the electron's energy comes from Rudd's spectrum
+    at the relative speed and it is emitted about the neutral's velocity.
 ``attachment``, ``dissociative_attachment``
     ``e + A -> A-``. The electron is removed and a negative ion (and fragment)
     is created with the neutral's velocity.
@@ -458,6 +460,7 @@ def _ionization_velocities(
     neutral_velocities: Array,
     fraction: Any,
     directions: Any,
+    secondaries: Any = None,
 ) -> tuple[Array, Array, Array]:
     """The velocities ``(N, 3)`` of the incident, the ion and the electron after ionization.
 
@@ -466,7 +469,10 @@ def _ionization_velocities(
     ``directions`` of their energies (eV); the ion starts at the neutral's velocity.
     Ion impact (``A+ + B -> A+ + B+ + e``): the electron takes its share of
     ``E_cm - E_iz`` isotropically from the centre of mass; the incident and the
-    ion separate along the incident direction with the rest. ``loss`` is in J.
+    ion separate along the incident direction with the rest. With ``secondaries``
+    (a `RuddIonization`) the electron's energy is sampled from it, cut at
+    ``E_cm - E_iz``, and the electron leaves about the neutral's velocity.
+    ``loss`` is in J.
     """
     if electron_impact:
         residual = xp.clip(0.5 * mass * speed**2 - loss, 0.0, None)
@@ -483,14 +489,20 @@ def _ionization_velocities(
     total_mass = mass + neutral_mass
     reduced_mass = mass * neutral_mass / total_mass
     residual = xp.clip(0.5 * reduced_mass * speed**2 - loss, 0.0, None)
-    secondary_energy = fraction(residual) * residual
+    if secondaries is None:
+        secondary_energy = fraction(residual) * residual
+        frame = center_of_mass
+    else:
+        sampled = secondaries.sample(speed, rng.random(int(speed.shape[0])))
+        secondary_energy = xp.minimum(sampled * ELEMENTARY_CHARGE, residual)
+        frame = neutral_velocities
     new_relative = (
         xp.sqrt(2.0 * (residual - secondary_energy) / reduced_mass)[:, None]
         * incident_direction
     )
     incident = center_of_mass + (neutral_mass / total_mass) * new_relative
     ion = center_of_mass - (mass / total_mass) * new_relative
-    electron = center_of_mass + xp.sqrt(2.0 * secondary_energy / electron_mass)[
+    electron = frame + xp.sqrt(2.0 * secondary_energy / electron_mass)[
         :, None
     ] * _isotropic_directions(rng, int(speed.shape[0]))
     return incident, ion, electron
@@ -820,6 +832,14 @@ class MonteCarloCollisions:
                 for product in process.products.values():
                     if product not in self._masses:
                         raise KeyError(f"No mass given for product {product!r}")
+                if (
+                    process.energy_sharing == "rudd"
+                    and process.products["electron"] == species
+                ):
+                    raise ValueError(
+                        f'Process {process.name!r}: energy_sharing="rudd" is for '
+                        "ion impact, not electron impact"
+                    )
         if bound_safety < 1.0:
             raise ValueError("bound_safety must be >= 1")
         if not 0.0 < max_collision_probability <= 1.0:
@@ -1219,6 +1239,7 @@ class MonteCarloCollisions:
                 neutral_velocities=neutral_velocities,
                 fraction=lambda residual: self._secondary_fraction(process, residual),
                 directions=directions,
+                secondaries=process.secondaries,
             )
             velocities[marker_indices] = incident
             if electron_impact:

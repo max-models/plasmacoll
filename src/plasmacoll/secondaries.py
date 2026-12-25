@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cunumpy as xp
 import numpy as np
@@ -40,7 +41,7 @@ from methodcard import ConvergenceProblem, Rule, method
 from plasma_params.units import convert_units, to_array, to_unit, unit_field
 
 from plasmacoll._types import Array
-from plasmacoll.constants import ELECTRON_MASS, PROTON_MASS
+from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PROTON_MASS
 from plasmacoll.cross_sections import CrossSection
 
 __all__ = ["RUDD_H2", "RuddIonization", "RuddShell"]
@@ -53,6 +54,13 @@ RYDBERG_ENERGY = 13.605693122994
 _POINTS = 4001
 #: The integrals stop this many cutoff widths ``v / alpha`` above the cutoff.
 _TAIL = 60.0
+#: Energies ``T`` (eV) of an electron at the projectile's speed that
+#: `RuddIonization.sample` covers: protons of 184 eV to 184 MeV.
+_SAMPLE_RANGE = (0.1, 1.0e5)
+#: Table rows in ``ln T`` and nodes in ``s``, with ``u = 1 - (1 - s)^3``, of the
+#: inverse distribution of the secondary energy.
+_SAMPLE_ROWS = 241
+_SAMPLE_NODES = 801
 
 
 @dataclass(frozen=True)
@@ -179,6 +187,25 @@ class RuddShell:
         return float(weights @ integrand), float(weights @ (integrand * energy))
 
 
+@lru_cache(maxsize=8)
+def _inverse_distribution(shell: RuddShell, on_device: bool) -> Array:
+    """``W(T, s)`` in eV of a shell: rows in ``ln T``, columns in ``s``."""
+    quantiles = 1.0 - (1.0 - np.linspace(0.0, 1.0, _SAMPLE_NODES)) ** 3
+    table = np.empty((_SAMPLE_ROWS, _SAMPLE_NODES))
+    for row, t in enumerate(np.geomspace(*_SAMPLE_RANGE, _SAMPLE_ROWS)):
+        v = shell.reduced_speed(float(t))
+        top = max(shell.cutoff(v), 0.0) + _TAIL * v / shell.alpha
+        s = np.linspace(0.0, np.log1p(top), _POINTS)
+        energy = np.expm1(s) * shell.binding_energy
+        # dW = I (1 + w) ds
+        density = shell.differential(energy, float(t)) * np.exp(s)
+        cumulative = np.concatenate(
+            [[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(s))]
+        )
+        table[row] = np.interp(quantiles, cumulative / cumulative[-1], energy)
+    return xp.asarray(table) if on_device else table
+
+
 @method(
     equations={
         "speed": r"T = \frac{m_e}{M}\,T_0",
@@ -259,6 +286,39 @@ class RuddIonization:
         t = self.electron_energy(projectile_energy)
         moments = [shell.moments(t) for shell in self.shells]
         return sum(m[1] for m in moments) / sum(m[0] for m in moments)
+
+    def sample(self, speed: Array, uniform: Array) -> Array:
+        """Secondary energies ``W`` in eV of ionizations by projectiles of ``speed``.
+
+        Only the speed counts, so `projectile_mass` does not enter:
+        ``T = m_e speed^2 / 2``. ``W`` is read from a table of the inverse
+        distribution of `differential`, linear in ``ln T``.
+
+        Args:
+            speed: The projectiles' speeds relative to the target in m/s.
+            uniform: One uniform number in ``[0, 1)`` per speed.
+
+        Raises:
+            ValueError: A target with several shells, or ``T`` outside 0.1 eV
+                to 100 keV.
+        """
+        if len(self.shells) != 1:
+            raise ValueError("sampling secondaries needs a target with one shell")
+        t = 0.5 * ELECTRON_MASS * speed**2 / ELEMENTARY_CHARGE
+        low, high = _SAMPLE_RANGE
+        if bool(xp.any((t < low) | (t > high))):
+            raise ValueError(
+                f"the electron energy at the projectile's speed must be in [{low}, {high}] eV"
+            )
+        table = _inverse_distribution(self.shells[0], xp.is_gpu(uniform))
+        row = xp.log(t / low) / np.log(high / low) * (_SAMPLE_ROWS - 1)
+        node = (1.0 - xp.cbrt(1.0 - uniform)) * (_SAMPLE_NODES - 1)
+        i = xp.clip(row.astype(int), 0, _SAMPLE_ROWS - 2)
+        j = xp.clip(node.astype(int), 0, _SAMPLE_NODES - 2)
+        a, b = row - i, node - j
+        return (1.0 - a) * ((1.0 - b) * table[i, j] + b * table[i, j + 1]) + a * (
+            (1.0 - b) * table[i + 1, j] + b * table[i + 1, j + 1]
+        )
 
     def cross_section(self, projectile_energy: Array | Sequence[float]) -> CrossSection:
         """The total cross section tabulated at the projectile energies (eV, lab frame).

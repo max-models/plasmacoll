@@ -205,6 +205,10 @@ class Reaction:
             )
         if self.energy_sharing not in ENERGY_SHARING:
             raise ValueError(f"energy_sharing must be one of {ENERGY_SHARING}")
+        if self.energy_sharing == "rudd":
+            raise ValueError(
+                'energy_sharing="rudd" is for ions on a gas (MonteCarloCollisions)'
+            )
         if self.kind != "ionization" and (
             self.energy_sharing != "equal" or self.sharing_energy is not None
         ):

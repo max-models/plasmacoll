@@ -5,6 +5,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `CollisionProcess(..., energy_sharing="rudd", secondaries=RUDD_H2)`, for ionization by ion
+  impact: the electron's energy is sampled from Rudd's spectrum at the relative speed
+  (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
+
 ### Changed
 - The implicit Landau step between two species converges in fewer iterations where a few slow
   electrons limit it: the residual of every marker is divided by its own 3 x 3 block of the

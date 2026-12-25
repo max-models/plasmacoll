@@ -62,6 +62,11 @@ primary and the secondary electron:
   Opal–Peterson–Beaty distribution $\propto 1 / (1 + (E_s/w)^2)$, with `sharing_energy=w` in eV
   (about 10 eV for argon, 8.3 eV for H₂). This is the usual choice for electron swarms and
   discharges: most secondaries are slow.
+- `"rudd"`, for ion impact only, with `secondaries=RUDD_H2`: the energy drawn from Rudd's
+  spectrum of fast-ion ionization at the relative speed, cut at the energy available, and the
+  electron emitted about the neutral's velocity. The other choices suit electrons: `"opal"` allows
+  half of the available energy, far above the binary-encounter limit $\approx 4 m_e g^2 / 2$ of a
+  fast ion.
 
 If the incident species is not the product electron (ion impact, $A^+ + B \to A^+ + B^+ + e$),
 the electron takes its share of the centre-of-mass energy $\tfrac12\mu g^2 - E_{iz}$ and is

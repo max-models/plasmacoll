@@ -11,6 +11,7 @@ from methodcard import method
 from plasma_params.units import convert_units, unit_field
 
 from plasmacoll.cross_sections import CrossSection
+from plasmacoll.secondaries import RuddIonization
 
 __all__ = [
     "ENERGY_FRAMES",
@@ -82,7 +83,7 @@ OPTIONAL_PRODUCT_ROLES: dict[str, tuple[str, ...]] = {
 #: The frames whose kinetic energy the cross section is looked up at.
 ENERGY_FRAMES = ("center_of_mass", "lab")
 #: How ionization shares the residual energy between the two electrons.
-ENERGY_SHARING = ("equal", "uniform", "opal")
+ENERGY_SHARING = ("equal", "uniform", "opal", "rudd")
 #: The angular distributions of elastic, excitation and ionization scattering.
 SCATTERING_MODELS = ("isotropic", "vahedi_surendra", "okhrimovskyy")
 
@@ -152,6 +153,7 @@ SUPERELASTIC_FLOOR = 1e-3
         "backscatter": r"\mathbf v' = \mathbf V - \frac{M}{m + M}\,\mathbf g \qquad (= \mathbf w \text{ for } m = M)",
         "electron_impact_ionization": r"E_r = \max\big(\tfrac12 m_e g^2 - e\,\Delta E,\ 0\big), \qquad \mathbf v_p = \mathbf w + \sqrt{\frac{2(1 - f)E_r}{m_e}}\,\hat{\boldsymbol\Omega}_p, \qquad \mathbf v_s = \mathbf w + \sqrt{\frac{2fE_r}{m_e}}\,\hat{\boldsymbol\Omega}_s",
         "energy_sharing": r"f = \tfrac12 \ (\text{equal}), \qquad f = R \ (\text{uniform}), \qquad f = \frac{E_s}{E_r}, \ E_s = w\tan\Big(R\arctan\frac{E_r}{2w}\Big) \ (\text{Opal}, \ p(E_s) \propto \frac{1}{1 + (E_s/w)^2} \text{ on } [0, E_r/2])",
+        "rudd": r"E_s = \min(W, E_r), \ W \sim \frac{d\sigma}{dW}\Big(T = \tfrac12 m_e g^2\Big), \quad \mathbf v_e = \mathbf w + \sqrt{\frac{2E_s}{m_e}}\,\hat{\boldsymbol\Omega}_\mathrm{iso} \quad \text{(ion impact)}",
         "ion_impact_ionization": r"E_r = \max\big(\tfrac12\mu g^2 - e\,\Delta E,\ 0\big), \quad \mathbf g' = \sqrt{\frac{2(1 - f)E_r}{\mu}}\,\hat{\mathbf g}, \quad \mathbf v' = \mathbf V + \frac{M}{m + M}\mathbf g', \quad \mathbf v_{B^+} = \mathbf V - \frac{m}{m + M}\mathbf g', \quad \mathbf v_e = \mathbf V + \sqrt{\frac{2fE_r}{m_e}}\,\hat{\boldsymbol\Omega}_\mathrm{iso}",
         "detachment": r"E_e = \max\big(\tfrac12\mu g^2 - e\,\Delta E,\ 0\big), \qquad \mathbf v_e = \mathbf V + \sqrt{\frac{2E_e}{m_e}}\,\hat{\boldsymbol\Omega}_\mathrm{iso}",
         "stripping": r"\mathbf v_\mathrm{projectile} = \mathbf v, \qquad \mathbf v_e = \mathbf v \ \text{(one marker of weight } q\,W), \qquad \mathbf v_{B^+} = \mathbf w",
@@ -166,6 +168,7 @@ SUPERELASTIC_FLOOR = 1e-3
         r"superelastic: the inverse of an excitation with an `upper_state` (Klein and Rosseland), on that background; the relative energy grows by $\Delta E$; below $E_f$ = `SUPERELASTIC_FLOOR` $\Delta E$ the cross section is held at $\sigma_s(E_f)$, as $\sigma_s g \propto E^{-1/2}$ has no bound; for a Maxwellian at $T_e$ that lowers the rate by about $E_f/(2T_e)$",
         r"electron-impact ionization (the incident species is the product electron): exact in the neutral's frame, the ion recoil $O(m_e/M)$ dropped; ion and fragment start at $\mathbf w$",
         r"ion-impact ionization: energy and momentum up to the electron's momentum, $O(\sqrt{m_e/M})$; the ions keep $\hat{\mathbf g}$, the electron is isotropic, `scattering` is not used",
+        r"`rudd` sharing: $W$ from `secondaries` (`RuddIonization.differential`) at the relative speed, cut at $E_r$, and the electron about $\mathbf w$, the frame of the measured spectrum, instead of about $\mathbf V$",
         r"attachment and dissociative attachment remove the electron and create the negative ion (and fragment) at $\mathbf w$; charge transfer removes the incident, with an optional ion at $\mathbf w$ and neutral at $\mathbf v$",
         r"detachment: the neutral fragments are not tracked, the electron takes the whole residual energy",
         r"stripping: momentum exact when $m = m_\mathrm{projectile} + q\,m_e$ ($q$ = `charge_change`), binding energies neglected; beam ionization drops the target's and the electron's recoil",
@@ -213,6 +216,12 @@ class CollisionProcess:
         energy_sharing: One of `ENERGY_SHARING`, for ionization.
             ``"opal"`` samples the secondary electron's energy from the
             Opal-Peterson-Beaty distribution ``1 / (1 + (E_s / w)^2)``.
+            ``"rudd"``, for ion impact only, samples it from `secondaries` at
+            the relative speed and emits the electron about the neutral's
+            velocity.
+        secondaries: The `plasmacoll.secondaries.RuddIonization` of ``"rudd"``
+            sharing (one shell, e.g. ``RUDD_H2``); the process's own cross
+            section still sets the rate.
         sharing_energy: The parameter ``w`` in eV of ``"opal"`` sharing, of
             order the ionization energy (e.g. 10.0 for argon, 8.3 for H2); for
             ``beam_ionization`` the width of the ejected electron's energy
@@ -263,6 +272,7 @@ class CollisionProcess:
     energy_release: float = unit_field("eV", 0.0)
     third_body: str | None = None
     boost: float = 1.0
+    secondaries: RuddIonization | None = None
 
     def __post_init__(self) -> None:
         """Convert the energies and validate the process definition."""
@@ -279,6 +289,15 @@ class CollisionProcess:
             self.sharing_energy is not None and self.sharing_energy > 0.0
         ):
             raise ValueError('energy_sharing="opal" needs sharing_energy > 0')
+        if self.energy_sharing == "rudd":
+            if not self.is_ionization:
+                raise ValueError('energy_sharing="rudd" is only for ionization')
+            if self.secondaries is None or len(self.secondaries.shells) != 1:
+                raise ValueError(
+                    'energy_sharing="rudd" needs secondaries with one shell'
+                )
+        elif self.secondaries is not None:
+            raise ValueError('secondaries is only for energy_sharing="rudd"')
         if self.scattering not in SCATTERING_MODELS:
             raise ValueError(f"scattering must be one of {SCATTERING_MODELS}")
         missing = set(PRODUCT_ROLES[self.kind]) - set(self.products)

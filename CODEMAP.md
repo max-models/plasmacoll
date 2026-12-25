@@ -43,7 +43,7 @@ src/plasmacoll/
   caesium.py             Cs / Cs+ in H2, e + Cs ionization on an electron background
   charge_states.py       charge-state fractions of a fast H-/H/H+ beam, stripping processes
   beam_gas.py            beam-line reactions of H/D beams on H2 (hydrogen_beam_on_h2)
-  secondaries.py         Rudd's secondary-electron spectrum of fast-ion ionization (RUDD_H2)
+  secondaries.py         Rudd's secondary-electron spectrum of fast-ion ionization and its sampling (RUDD_H2)
   fusion.py              Bosch-Hale fusion cross sections and reactivities
   decay.py               cluster-ion breakup in flight (electrospray): Decay, IonicLiquid
   surfaces.py            surface yields: Constant, Tabulated, Vaughan; sputter yields
