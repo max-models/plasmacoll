@@ -28,6 +28,7 @@ FITS = {
 @pytest.fixture(scope="module")
 def demo():
     spec = importlib.util.spec_from_file_location("rates_demo", DEMO)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
