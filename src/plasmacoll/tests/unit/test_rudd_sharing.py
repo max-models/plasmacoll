@@ -5,6 +5,7 @@ from __future__ import annotations
 import cunumpy as xp
 import numpy as np
 import pytest
+from cunumpy.kernel_testing import run_in_fake_cupy_subprocess
 
 from plasmacoll import (
     RUDD_H2,
@@ -170,3 +171,37 @@ def test_refused_uses() -> None:
             products={"electron": "e", "ion": "H2+"},
             energy_sharing="rudd",
         )
+
+
+_ON_FAKE_CUPY = """
+import cunumpy as xp
+from cunumpy.kernel_testing import fake_cupy_active
+from plasmacoll import RUDD_H2, CollisionProcess, CrossSection, MonteCarloCollisions
+from plasmacoll import NeutralBackground
+
+assert fake_cupy_active()
+process = CollisionProcess(
+    "ionization",
+    "H2",
+    CrossSection.constant(1.0e-20, threshold=15.43),
+    products={"electron": "e", "ion": "H2+"},
+    energy_sharing="rudd",
+    secondaries=RUDD_H2,
+)
+mcc = MonteCarloCollisions(
+    {"H+": 1.6726e-27, "e": 9.1094e-31, "H2+": 3.3452e-27},
+    [NeutralBackground("H2", 1.0e22, 0.0, 3.3452e-27)],
+    {"H+": [process]},
+    seed=1,
+)
+assert mcc.kernel_plan("H+") is None
+velocities = xp.zeros((100, 3))
+velocities[:, 2] = 4.0e6
+result = mcc.collide_now("H+", xp.zeros((100, 1)), velocities, xp.ones(100))
+(electron,) = result.created["e"]
+assert xp.is_gpu(electron.velocities) and bool(xp.all(xp.isfinite(electron.velocities)))
+"""
+
+
+def test_the_mode_runs_on_the_fake_cupy() -> None:
+    run_in_fake_cupy_subprocess(_ON_FAKE_CUPY, env={"CUNUMPY_BACKEND": "cupy"})
