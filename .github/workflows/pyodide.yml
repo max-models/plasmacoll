@@ -1,8 +1,8 @@
 name: Pyodide
 
 # Checks that plasmacoll runs in the browser: its wheel and those of its dependencies installed
-# in Pyodide under Node, every module imported (without mpi4py or CuPy) and the live demo of the
-# docs (docs/src/components/plasmacoll_demo.py) run, with the reusable workflow of
+# in Pyodide under Node, every module imported (without mpi4py or CuPy) and the live demos of the
+# docs (docs/src/components/*_demo.py) run, with the reusable workflow of
 # max-models/maxpages.
 
 on:

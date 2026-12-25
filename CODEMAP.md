@@ -67,7 +67,7 @@ src/plasmacoll/
   tests/unit/            pytest suite (test_<module>.py), data/lokib_reference.json
 tutorials/               01_getting_started ... 19_marker_reactions (.ipynb)
 docs/                    Astro/Starlight site: guides, numerics (method cards), examples
-docs/src/components/plasmacoll_demo.py   the in-browser (Pyodide) live demo
+docs/src/components/*_demo.py   the in-browser (Pyodide) live demos: EEDF, rate coefficients
 rules/                   GitHub branch rulesets (JSON)
 ```
 
@@ -206,7 +206,7 @@ sets (`argon`, `janev`, `hydrogen_elastic`, `hydrogen_beam_on_h2`), `surfaces`, 
 - Docs: `docs/src/content/docs/` with `getting-started/`, `guides/` (cross sections,
   processes, null-collision method, PIC use, argon and metals, negative-ion sources,
   validation), `numerics/` (method cards, generated from the `@method` decorators), the
-  live demo `docs/src/components/plasmacoll_demo.py` (Pyodide; checked by
+  live demos `docs/src/components/*_demo.py` (Pyodide; checked by
   `.github/workflows/pyodide.yml`).
 - `README.md` is rendered from `README.qmd` (`make readme`).
 
