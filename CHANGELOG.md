@@ -19,6 +19,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   time; easy steps take as long as before. A cell whose velocities are not finite now gives the
   warning and takes no half steps, a species without markers (e.g. on one rank) or without
   weight is handled, and an implicit step needs `max_iterations >= 2`.
+- Needs cunumpy 0.8.0 or later, whose fake CuPy `cupy.random` can be introspected (astropy's
+  import does so).
 - The units helpers moved to the plasma-params package (`plasma_params.units`); `plasmacoll.units`
   and the `units` extra are gone.
 

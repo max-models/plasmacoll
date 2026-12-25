@@ -21,7 +21,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-  "cunumpy>=0.7.2",
+  "cunumpy>=0.8.0",
   "methodcard",
   "numpy",
   "plasma-params",
