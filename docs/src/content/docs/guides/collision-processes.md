@@ -62,11 +62,58 @@ primary and the secondary electron:
   Opal–Peterson–Beaty distribution $\propto 1 / (1 + (E_s/w)^2)$, with `sharing_energy=w` in eV
   (about 10 eV for argon, 8.3 eV for H₂). This is the usual choice for electron swarms and
   discharges: most secondaries are slow.
+- `"rudd"`, for ion impact only, with `secondaries=RUDD_H2`: the energy drawn from Rudd's
+  spectrum of fast-ion ionization at the relative speed, cut at the energy available, and the
+  electron emitted about the neutral's velocity. The other choices suit electrons: `"opal"` allows
+  half of the available energy, far above the binary-encounter limit $\approx 4 m_e g^2 / 2$ of a
+  fast ion.
 
 If the incident species is not the product electron (ion impact, $A^+ + B \to A^+ + B^+ + e$),
 the electron takes its share of the centre-of-mass energy $\tfrac12\mu g^2 - E_{iz}$ and is
 emitted isotropically from $\mathbf V$, and incident and target ion separate along the incident
 direction with the rest.
+
+For fast ions on H₂, `"rudd"` with the cross section of the same model, here the ionization of
+H₂ by 100 keV protons:
+
+```python
+import cunumpy as xp
+import numpy as np
+from plasmacoll import (
+    RUDD_H2,
+    CollisionProcess,
+    MonteCarloCollisions,
+    NeutralBackground,
+)
+from plasmacoll.constants import ELECTRON_MASS as m_e
+from plasmacoll.constants import ELEMENTARY_CHARGE as e
+from plasmacoll.constants import PROTON_MASS as m_p
+
+ionization = CollisionProcess(
+    "ionization",
+    "H2",
+    RUDD_H2.cross_section(np.geomspace(1.0e4, 1.0e6, 40)),  # lab frame, eV
+    energy_frame="lab",
+    energy_loss=15.43,
+    products={"electron": "e", "ion": "H2+"},
+    energy_sharing="rudd",
+    secondaries=RUDD_H2,
+)
+collisions = MonteCarloCollisions(
+    {"H+": m_p, "e": m_e, "H2+": 2 * m_p},
+    [NeutralBackground("H2", 1.0e22, 0.0, 2 * m_p)],
+    {"H+": [ionization]},
+    seed=1,
+)
+
+num = 100_000
+velocities = xp.zeros((num, 3))
+velocities[:, 2] = np.sqrt(2 * 1.0e5 * e / m_p)
+result = collisions.collide_now("H+", xp.zeros((num, 1)), velocities, xp.ones(num))
+(electrons,) = result.created["e"]
+energy = 0.5 * m_e * xp.sum(electrons.velocities**2, axis=1) / e
+print(float(energy.mean()), RUDD_H2.mean_energy(1.0e5))  # both about 27 eV
+```
 
 ## Scattering models
 

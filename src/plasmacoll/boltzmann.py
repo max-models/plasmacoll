@@ -862,6 +862,11 @@ def _mixture(
                 f"{process.name}: the Boltzmann solver takes electron-impact "
                 f"processes of the kinds {_KINDS}, not {process.kind!r}"
             )
+        if process.energy_sharing == "rudd":
+            raise ValueError(
+                f'{process.name}: energy_sharing="rudd" is for ion impact; the '
+                "Boltzmann solver takes electron-impact processes"
+            )
         for gas_name in (process.background, process.upper_state):
             if gas_name is not None and gas_name not in fractions:
                 raise ValueError(
