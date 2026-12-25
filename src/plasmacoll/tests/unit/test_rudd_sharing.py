@@ -107,33 +107,22 @@ def test_the_electron_energy_is_cut_at_the_energy_available() -> None:
     """Just above threshold, a light projectile cannot give what the spectrum asks."""
     num = 5_000
     mcc = _operator(_process())
-    proton_energy = 1.6 * BINDING  # 2/3 of it, 1.07 I, is available
+    proton_energy = 1.6 * BINDING
     velocities = xp.zeros((num, 3))
     velocities[:, 0] = _speed(proton_energy)
-    # T = 13 meV is below the table: an error rather than a silent clamp
-    with pytest.raises(ValueError, match="electron energy at the projectile's speed"):
-        mcc.collide_now("H+", xp.zeros((num, 1)), velocities, xp.ones(num))
-
-    # a projectile of the electron's mass is slow in energy and fast in speed
-    speed = xp.full(num, _speed(1.0e5))
-    sampled = RUDD_H2.sample(speed, xp.linspace(0.0, 0.9999, num))
-    assert float(xp.max(sampled)) > 100.0
-    light = MonteCarloCollisions(
-        species_masses={"X": 20 * ELECTRON_MASS, "e": ELECTRON_MASS, "H2+": M_H2},
-        backgrounds=[NeutralBackground("H2", 1.0e22, 0.0, M_H2)],
-        processes={"X": [_process()]},
-        seed=1,
-    )
-    velocities = xp.zeros((num, 3))
-    velocities[:, 0] = float(
-        np.sqrt(2.0 * 40.0 * ELEMENTARY_CHARGE / (20 * ELECTRON_MASS))
-    )
-    result = light.collide_now("X", xp.zeros((num, 1)), velocities, xp.ones(num))
+    result = mcc.collide_now("H+", xp.zeros((num, 1)), velocities, xp.ones(num))
     (electron,) = result.created["e"]
     w = 0.5 * ELECTRON_MASS * xp.sum(electron.velocities**2, axis=1) / ELEMENTARY_CHARGE
-    residual = 40.0 - BINDING  # the neutral is much heavier than the projectile
-    assert float(xp.max(w)) <= residual
+    residual = proton_energy * M_H2 / (PROTON_MASS + M_H2) - BINDING
+    assert float(xp.max(w)) == pytest.approx(residual, rel=1.0e-9)  # some are cut
     assert bool(xp.all(xp.isfinite(result.velocities)))
+
+
+@pytest.mark.parametrize("proton_energy", [1.0, 3.0e8])
+def test_a_speed_outside_the_table_is_an_error(proton_energy: float) -> None:
+    speed = xp.full(3, _speed(proton_energy))
+    with pytest.raises(ValueError, match="electron energy at the projectile's speed"):
+        RUDD_H2.sample(speed, xp.zeros(3))
 
 
 def test_the_species_is_collided_with_the_array_operations() -> None:

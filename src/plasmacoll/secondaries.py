@@ -55,11 +55,12 @@ _POINTS = 4001
 #: The integrals stop this many cutoff widths ``v / alpha`` above the cutoff.
 _TAIL = 60.0
 #: Energies ``T`` (eV) of an electron at the projectile's speed that
-#: `RuddIonization.sample` covers: protons of 184 eV to 184 MeV.
-_SAMPLE_RANGE = (0.1, 1.0e5)
+#: `RuddIonization.sample` covers: protons of 1.8 eV to 184 MeV, and so every
+#: ion that has the energy to ionize H2.
+_SAMPLE_RANGE = (1.0e-3, 1.0e5)
 #: Table rows in ``ln T`` and nodes in ``s``, with ``u = 1 - (1 - s)^3``, of the
 #: inverse distribution of the secondary energy.
-_SAMPLE_ROWS = 241
+_SAMPLE_ROWS = 321
 _SAMPLE_NODES = 801
 
 
@@ -202,7 +203,12 @@ def _inverse_distribution(shell: RuddShell, on_device: bool) -> Array:
         cumulative = np.concatenate(
             [[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(s))]
         )
-        table[row] = np.interp(quantiles, cumulative / cumulative[-1], energy)
+        # a spectrum that underflows to zero gives W = 0
+        table[row] = (
+            np.interp(quantiles, cumulative / cumulative[-1], energy)
+            if cumulative[-1] > 0.0
+            else 0.0
+        )
     return xp.asarray(table) if on_device else table
 
 
@@ -299,7 +305,7 @@ class RuddIonization:
             uniform: One uniform number in ``[0, 1)`` per speed.
 
         Raises:
-            ValueError: A target with several shells, or ``T`` outside 0.1 eV
+            ValueError: A target with several shells, or ``T`` outside 1 meV
                 to 100 keV.
         """
         if len(self.shells) != 1:
