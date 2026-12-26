@@ -121,6 +121,18 @@ SOFTENING = 0.1
 #: The default depth of Anderson's acceleration of the implicit step.
 ACCELERATION = 10
 
+#: The Anderson acceleration solver.
+ANDERSON_SOLVERS = ("original", "safeguarded")
+
+#: Default condition-number limit for the safeguarded Anderson solver.
+ANDERSON_COND_MAX = 1e8
+
+#: Default residual-growth factor above which a safeguarded Anderson step is rejected.
+ANDERSON_GROWTH = 2.0
+
+#: Default number of rejected safeguarded Anderson steps before a cell falls back to Picard.
+ANDERSON_MAX_REJECTS = 5
+
 #: The default number of times an implicit step that does not converge is halved.
 HALVINGS = 6
 
@@ -502,14 +514,15 @@ def _anderson(
     image: list[Array],
     history_f: list[list[Array]],
     history_g: list[list[Array]],
-) -> list[Array]:
+) -> tuple[list[Array], Array]:
     """Return the next iterate of Anderson's acceleration (type II), one mix per cell.
 
     ``residual`` is ``g(x) - x`` of the last iterate (scaled by the Gaussian widths) and
     ``image`` its ``g(x)``; ``history_f`` and ``history_g`` hold the differences of the
     last residuals and images. In every cell the coefficients ``gamma`` minimise
     ``|f - dF gamma|`` over the markers of all species there, and the iterate is
-    ``g - dG gamma``.
+    ``g - dG gamma``. The second return value is a per-cell converged mask (always
+    false; convergence is decided by the caller).
     """
     depth = len(history_f)
     num_cells = species[0].num_cells
@@ -542,7 +555,116 @@ def _anderson(
         for i in range(depth):
             update -= gamma[s.keys, i] * history_g[i][k]
         mixed.append(update)
-    return mixed
+    return mixed, xp.zeros(num_cells, dtype=bool)
+
+
+def _anderson_safeguarded(
+    species: Sequence[CellMarkers],
+    residual: list[Array],
+    image: list[Array],
+    history_f: list[list[Array]],
+    history_g: list[list[Array]],
+    state: dict,
+    tol: float,
+    cond_max: float,
+    growth: float,
+    max_rejects: int,
+) -> tuple[list[Array], Array]:
+    """Return the next iterate of safeguarded Anderson's acceleration (type II), one mix per cell,
+    and the cells that have converged.
+
+    ``residual`` is ``g(x) - x`` of the last iterate (scaled by the Gaussian widths) and
+    ``image`` its ``g(x)``; ``history_f`` and ``history_g`` hold the differences of the
+    last residuals and images, oldest first. In every cell the coefficients ``gamma``
+    minimise ``|f - dF gamma|`` over the markers of all species there, and the iterate is
+    ``g - dG gamma``.
+
+    A cell has converged when its RMS residual is at most ``tol``. It uses only the newest
+    differences for which the scaled Gram matrix has condition number below ``cond_max``.
+    A mixed step whose RMS residual exceeds ``growth`` times the best one is rejected, and
+    after ``max_rejects`` rejections the cell takes Picard steps only. Pass ``state={}`` for
+    every new solve. The histories of restarted cells are zeroed in place.
+    """
+    depth = len(history_f)
+    num_cells = species[0].num_cells
+
+    # RMS residual of every cell
+    total = xp.zeros(num_cells)
+    count = xp.zeros(num_cells)
+    for k, s in enumerate(species):
+        total += xp.bincount(
+            s.keys,
+            weights=xp.sum(residual[k] * residual[k], axis=0),
+            minlength=num_cells,
+        )
+        count += residual[k].shape[0] * xp.bincount(s.keys, minlength=num_cells)
+    r = xp.sqrt(total / xp.maximum(count, 1))
+    converged = r <= tol
+
+    if not state:
+        state["best"] = xp.full(num_cells, np.inf)
+        state["best_g"] = [g.copy() for g in image]
+        state["accelerated"] = xp.zeros(num_cells, dtype=bool)
+        state["restarted"] = xp.zeros(num_cells, dtype=bool)
+        state["n_rejects"] = xp.zeros(num_cells, dtype=int)
+
+    # safeguard: reject a mixed step whose residual grew (also catches nan)
+    reject = state["accelerated"] & ~converged & ~(r <= growth * state["best"])
+    state["n_rejects"] += reject
+    better = ~reject & (r < state["best"])
+    state["best"] = xp.where(better, r, state["best"])
+    for k, s in enumerate(species):
+        state["best_g"][k] = xp.where(better[s.keys][None, :], image[k], state["best_g"][k])
+
+    # restart: forget every difference that involves a rejected iterate
+    restart = reject | state["restarted"]
+    for k, s in enumerate(species):
+        for i in range(depth):
+            history_f[i][k][:, restart[s.keys]] = 0.0
+            history_g[i][k][:, restart[s.keys]] = 0.0
+    state["restarted"] = reject
+
+    gram = xp.zeros((num_cells, depth, depth))
+    rhs = xp.zeros((num_cells, depth))
+    for k, s in enumerate(species):
+        for i in range(depth):
+            rhs[:, i] += xp.bincount(
+                s.keys,
+                weights=xp.sum(history_f[i][k] * residual[k], axis=0),
+                minlength=num_cells,
+            )
+            for j in range(i, depth):
+                value = xp.bincount(
+                    s.keys,
+                    weights=xp.sum(history_f[i][k] * history_f[j][k], axis=0),
+                    minlength=num_cells,
+                )
+                gram[:, i, j] += value
+                if j != i:
+                    gram[:, j, i] += value
+    # scale the columns to unit length, so that small recent differences still count
+    norm = xp.sqrt(xp.diagonal(gram, axis1=1, axis2=2))
+    norm = xp.where(norm > 0, norm, 1.0)
+    gram = gram / (norm[:, :, None] * norm[:, None, :])
+    # adaptive depth: keep the newest differences that are well conditioned
+    used = xp.zeros(num_cells, dtype=int)
+    for m in range(1, depth + 1):
+        eig = xp.linalg.eigvalsh(gram[:, depth - m :, depth - m :])
+        used += eig[:, 0] * cond_max > eig[:, -1]
+    used = xp.where(converged | reject | (state["n_rejects"] >= max_rejects), 0, used)
+    state["accelerated"] = used > 0
+    keep = xp.arange(depth)[None, :] >= depth - used[:, None]
+    gram = xp.where(keep[:, :, None] & keep[:, None, :], gram, xp.eye(depth)[None, :, :])
+    rhs = xp.where(keep, rhs / norm, 0.0)
+    gamma = xp.linalg.solve(gram, rhs[:, :, None])[:, :, 0] / norm
+    mixed = []
+    for k, s in enumerate(species):
+        update = image[k].copy()
+        for i in range(depth):
+            update -= gamma[s.keys, i] * history_g[i][k]
+        update = xp.where(reject[s.keys][None, :], state["best_g"][k], update)
+        mixed.append(update)
+    return mixed, converged
 
 
 def _subset(cells: CellMarkers, chosen: Array) -> tuple[CellMarkers, Array]:
@@ -778,6 +900,10 @@ def _iterate(
     tolerance: float,
     max_iterations: int,
     acceleration: int,
+    solver: str = "original",
+    cond_max: float = ANDERSON_COND_MAX,
+    growth: float = ANDERSON_GROWTH,
+    max_rejects: int = ANDERSON_MAX_REJECTS,
 ) -> tuple[list[Array], int, Array]:
     """Solve the step by fixed-point iteration from ``current``, every cell on its own.
 
@@ -798,6 +924,8 @@ def _iterate(
     history_g: list[list[Array]] = []
     last: tuple[list[Array], list[Array]] | None = None
     evaluations = 0
+    state: dict = {}
+    solver_converged = xp.zeros(step.num_cells, dtype=bool)
     while not xp.all(finished):
         new, middle, score = step.image(current)
         evaluations += 1
@@ -810,8 +938,10 @@ def _iterate(
                 for f, w in zip(raw, step.scale, strict=True)
             ],
         )
-        converged = (change <= tolerance) | (
-            (change < ROUND_OFF) & (change >= 0.5 * previous)
+        converged = (
+            (change <= tolerance)
+            | ((change < ROUND_OFF) & (change >= 0.5 * previous))
+            | solver_converged
         )
         best_at = xp.where(change < best, evaluations, best_at)
         best = xp.minimum(change, best)
@@ -848,6 +978,9 @@ def _iterate(
             index = [i[k] for i, k in zip(index, kept, strict=True)]
             cells, change, finished = cells[stay], change[stay], finished[stay]
             best, best_at = best[stay], best_at[stay]
+            solver_converged = solver_converged[stay]
+            # the safeguarded solver keeps per-cell state sized to the active cells
+            state = {}
         update = _Blocks(step, middle, score).solve(raw)
         image = [c + f for c, f in zip(current, update, strict=True)]
         residual = [f / w for f, w in zip(update, step.scale, strict=True)]
@@ -857,11 +990,27 @@ def _iterate(
             history_f, history_g = history_f[-acceleration:], history_g[-acceleration:]
         previous = change
         last = (residual, image)
-        current = (
-            _anderson(step.species, residual, image, history_f, history_g)
-            if history_f
-            else image
-        )
+        if history_f:
+            if solver == "safeguarded":
+                current, solver_converged = _anderson_safeguarded(
+                    step.species,
+                    residual,
+                    image,
+                    history_f,
+                    history_g,
+                    state,
+                    tolerance,
+                    cond_max,
+                    growth,
+                    max_rejects,
+                )
+            else:
+                current, solver_converged = _anderson(
+                    step.species, residual, image, history_f, history_g
+                )
+        else:
+            current = image
+            solver_converged = xp.zeros(step.num_cells, dtype=bool)
     return result, evaluations, failure
 
 
@@ -878,6 +1027,10 @@ def _implicit(
     max_iterations: int,
     acceleration: int,
     halvings: int,
+    solver: str = "original",
+    cond_max: float = ANDERSON_COND_MAX,
+    growth: float = ANDERSON_GROWTH,
+    max_rejects: int = ANDERSON_MAX_REJECTS,
 ) -> tuple[int, float]:
     """Move the markers by one implicit step; return the evaluations and the worst change.
 
@@ -911,7 +1064,15 @@ def _implicit(
     kick = blocks.solve([v - v0 for v, v0 in zip(moved, start, strict=True)])
     current = [v0 + d for v0, d in zip(start, kick, strict=True)]
     end, more, failure = _iterate(
-        step, current, tolerance, max_iterations - 1, acceleration
+        step,
+        current,
+        tolerance,
+        max_iterations - 1,
+        acceleration,
+        solver,
+        cond_max,
+        growth,
+        max_rejects,
     )
     evaluations += more
     for s, v in zip(species, end, strict=True):
@@ -943,6 +1104,10 @@ def _implicit(
             max_iterations,
             acceleration,
             halvings - 1,
+            solver,
+            cond_max,
+            growth,
+            max_rejects,
         )
         evaluations += more
         change = max(change, worst)
@@ -964,6 +1129,10 @@ def _collide(
     max_iterations: int,
     acceleration: int,
     halvings: int,
+    solver: str = "original",
+    cond_max: float = ANDERSON_COND_MAX,
+    growth: float = ANDERSON_GROWTH,
+    max_rejects: int = ANDERSON_MAX_REJECTS,
 ) -> int:
     """Move the markers of ``species`` by one step of the collisions of ``pairs``.
 
@@ -976,6 +1145,8 @@ def _collide(
     """
     if scheme not in SCHEMES:
         raise ValueError(f"scheme must be one of {SCHEMES}, got {scheme!r}")
+    if solver not in ANDERSON_SOLVERS:
+        raise ValueError(f"solver must be one of {ANDERSON_SOLVERS}, got {solver!r}")
     if scheme != "explicit" and max_iterations < 2:
         raise ValueError("an implicit step needs max_iterations of at least 2")
     if any(cells.weights.shape[0] == 0 for cells in species):
@@ -993,6 +1164,10 @@ def _collide(
         max_iterations,
         acceleration,
         halvings,
+        solver,
+        cond_max,
+        growth,
+        max_rejects,
     )
     if change > 0.0:
         warnings.warn(
@@ -1099,6 +1274,10 @@ def collide_intra(
     acceleration: int = ACCELERATION,
     halvings: int = HALVINGS,
     temperature_floor: float = 0.01,
+    solver: str = "original",
+    cond_max: float = ANDERSON_COND_MAX,
+    growth: float = ANDERSON_GROWTH,
+    max_rejects: int = ANDERSON_MAX_REJECTS,
 ) -> int:
     """Collide the markers of one species with each other by the Landau operator, in place.
 
@@ -1128,6 +1307,12 @@ def collide_intra(
             faster than the rest, such as a slow electron among ions); 0 for none.
         temperature_floor: The lowest cell temperature (eV) of the Coulomb logarithm
             and of the Gaussian width.
+        solver: The Anderson acceleration solver, one of `ANDERSON_SOLVERS`.
+            ``"original"`` is plain Anderson; ``"safeguarded"`` uses
+            `_anderson_safeguarded` (adaptive depth, step rejection, Picard fallback).
+        cond_max: Condition-number limit for the safeguarded solver.
+        growth: Residual-growth factor above which a safeguarded step is rejected.
+        max_rejects: Rejected safeguarded steps before a cell falls back to Picard.
 
     Returns:
         The number of evaluations of the bracket, also those that cover only the
@@ -1152,6 +1337,10 @@ def collide_intra(
         max_iterations,
         acceleration,
         halvings,
+        solver,
+        cond_max,
+        growth,
+        max_rejects,
     )
 
 
@@ -1171,6 +1360,10 @@ def collide_inter(
     acceleration: int = ACCELERATION,
     halvings: int = HALVINGS,
     temperature_floor: float = 0.01,
+    solver: str = "original",
+    cond_max: float = ANDERSON_COND_MAX,
+    growth: float = ANDERSON_GROWTH,
+    max_rejects: int = ANDERSON_MAX_REJECTS,
 ) -> int:
     """Collide the markers of species ``a`` with those of ``b`` by the Landau operator, in place.
 
@@ -1204,6 +1397,12 @@ def collide_inter(
             faster than the rest, such as a slow electron among ions); 0 for none.
         temperature_floor: The lowest cell temperature (eV) of the Coulomb logarithm
             and of the Gaussian widths.
+        solver: The Anderson acceleration solver, one of `ANDERSON_SOLVERS`.
+            ``"original"`` is plain Anderson; ``"safeguarded"`` uses
+            `_anderson_safeguarded` (adaptive depth, step rejection, Picard fallback).
+        cond_max: Condition-number limit for the safeguarded solver.
+        growth: Residual-growth factor above which a safeguarded step is rejected.
+        max_rejects: Rejected safeguarded steps before a cell falls back to Picard.
 
     Returns:
         The number of evaluations of the bracket, also those that cover only the
@@ -1233,4 +1432,8 @@ def collide_inter(
         max_iterations,
         acceleration,
         halvings,
+        solver,
+        cond_max,
+        growth,
+        max_rejects,
     )
