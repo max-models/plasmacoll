@@ -108,6 +108,9 @@ omit = [ "*/kernels/*/*_pyccel.py", "*/tests/*" ]
 
 [tool.coverage.report]
 show_missing = true
+# of both backends together (`make coverage`); one alone may be a little below and passes
+# --cov-fail-under=0 in CI
+fail_under = 95
 
 [tool.ty.environment]
 python = ".venv"

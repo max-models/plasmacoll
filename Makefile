@@ -25,7 +25,7 @@ coverage:  ## coverage of the NumPy and the fake CuPy runs combined, which must 
 	uv run coverage run -p -m pytest -q -p no:cacheprovider
 	CUNUMPY_FAKE_CUPY=1 CUNUMPY_BACKEND=cupy uv run coverage run -p -m pytest -q -p no:cacheprovider
 	uv run coverage combine -q
-	uv run coverage report --fail-under=95
+	uv run coverage report
 
 lint:  ## the pre-commit hooks on every file, pyright and ty, as in CI
 	uvx pre-commit run --all-files
