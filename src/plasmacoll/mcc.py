@@ -2,11 +2,12 @@
 
 The operator implements the null-collision method (Vahedi and Surendra,
 Comput. Phys. Commun. 87, 179 (1995)). Once per time step each marker of a
-species collides with probability ``1 - exp(-nu_max dt)``, where ``nu_max``
-bounds the species' total collision frequency. A second random number then
-selects a real process ``k`` with probability ``nu_k / nu_max`` or a null
-collision. A marker therefore collides at most once per step, which requires
-``nu_max dt << 1``; the operator warns when the collision probability
+species becomes a candidate with probability ``1 - exp(-nu_max dt)``, where ``nu_max``
+bounds the species' total collision frequency. A second random number then turns the
+candidate into a real collision, so that a marker of total frequency ``nu`` collides with
+probability ``1 - exp(-nu dt)`` whatever the bound, with process ``k`` in the share
+``nu_k / nu``, or into a null collision. A marker collides at most once per step, which
+requires ``nu dt << 1``; the operator warns when the probability of a candidate
 ``1 - exp(-nu_max dt)`` exceeds ``max_collision_probability``.
 
 All kinematics are evaluated in the centre-of-mass frame of the marker and a
@@ -189,8 +190,9 @@ class MCCDiagnostics:
         bound_violations: Candidates whose real frequency exceeded ``nu_max``,
             which should be zero; otherwise the collision rate is too low.
         collision_probability: ``1 - exp(-nu_max dt)``, the probability of a
-            (real or null) collision per marker and step; it must be small,
-            as a marker collides at most once per step.
+            (real or null) collision per marker and step, and the largest
+            probability of a real one; it must be small, as a marker collides
+            at most once per step.
         energy_change: The kinetic energy (J) the collisions added to the
             markers, with their weights: the change of the collided markers, plus
             the products, minus the removed markers (for an energy budget, which
@@ -266,6 +268,10 @@ def make_rng(seed: int | None = None, rank: int = 0) -> Any:
     if xp.get_backend() == "cupy":
         return xp.rng.get_rng(int(sequence.generate_state(1, dtype=np.uint64)[0]))
     return np.random.default_rng(sequence)
+
+
+#: ``MCC_MAX_PROCESSES`` of ``mcc_collide_cuda.cu``: more run the array operations.
+_MAX_CUDA_PROCESSES = 62
 
 
 def _fake_cupy() -> bool:
@@ -522,9 +528,14 @@ def _geometric_candidates(
         return np.arange(num, dtype=np.int64)
     expected = num * probability
     size = int(expected + 6.0 * math.sqrt(expected) + 16)
-    positions = np.cumsum(rng.geometric(probability, size)) - 1
+
+    def gaps() -> np.ndarray:
+        # one gap beyond the end is enough: a tiny probability would overflow the sum
+        return np.cumsum(np.minimum(rng.geometric(probability, size), num + 1))
+
+    positions = gaps() - 1
     while positions[-1] < num - 1:
-        more = np.cumsum(rng.geometric(probability, size)) + positions[-1]
+        more = gaps() + positions[-1]
         positions = np.concatenate((positions, more))
     return positions[: int(np.searchsorted(positions, num))].astype(np.int64)
 
@@ -1345,12 +1356,13 @@ class MonteCarloCollisions:
     @method(
         equations={
             "parameter": r"\sigma_k \to (1 + \theta_k)\,\sigma_k",
-            "score": r"s_k = \frac{\partial}{\partial\theta_k}\ln P(\text{draw}) = \begin{cases} 1 & \text{process } k \\ -\dfrac{\nu_k}{\nu_{\max} - \sum_j \nu_j} & \text{null collision} \\ 0 & \text{another process} \end{cases}",
+            "score": r"s_k = \frac{\partial}{\partial\theta_k}\ln P(\text{draw}) = \begin{cases} 1 + \nu_k\,h & \text{process } k \\ \nu_k\,h & \text{another process} \\ -\dfrac{\nu_k\,\Delta t}{1 - e^{-(\nu_{\max} - \nu)\Delta t}} & \text{null collision} \end{cases}",
+            "shift": r"h = \frac{\Delta t}{e^{\nu\Delta t} - 1} - \frac{1}{\nu}, \qquad \nu = \sum_j\nu_j",
             "derivative": r"\frac{\partial}{\partial\theta_k}\Big\langle \sum_i w_i\,g_i \Big\rangle = \Big\langle \sum_i w_i\,g_i\,S_{k,i} \Big\rangle, \qquad S_{k,i} = \sum_{\text{draws of } i \text{ and its ancestors}} s_k",
         },
         assumptions=(
-            r"a candidate draws process $k$ with probability $\nu_k/\nu_{\max}$ and the null collision with $1 - \sum_j\nu_j/\nu_{\max}$; $\nu_{\max}$ and the candidates do not depend on $\theta$, so only candidates change a score",
-            r"the mean of $s_k$ over the draws is zero; its variance per draw is $\frac{\nu_k}{\nu_{\max}}\big(1 + \frac{\nu_k}{\nu_{\max} - \sum_j\nu_j}\big)$. A marker whose frequency reaches the bound never draws the null collision and its score is biased, so `collide` raises $\nu_{\max}$ of a species with a watched process by `score_headroom` (2): twice the candidates, and the null term at most doubles the variance",
+            r"a candidate, drawn with probability $P$, collides with process $k$ with probability $\frac{\nu_k}{\nu}(1 - e^{-\nu\Delta t})/P$, else the null collision; $\nu_{\max}$ and the candidates do not depend on $\theta$, so only candidates change a score",
+            r"the mean of $s_k$ over the draws is zero. For $\nu_{\max}\Delta t \ll 1$, $h \to 0$ and the null term tends to $-\nu_k/(\nu_{\max} - \nu)$, with the variance per draw $\frac{\nu_k}{\nu_{\max}}\big(1 + \frac{\nu_k}{\nu_{\max} - \nu}\big)$. A marker whose frequency reaches the bound never draws the null collision and its score is biased, so `collide` raises $\nu_{\max}$ of a species with a watched process by `score_headroom` (2): twice the candidates, and the null term at most doubles the variance",
             r"the derivative is at fixed fields: a marker's own history and that of its ancestors, whose scores the products inherit (the caller's task, see `ScoreRecord`); the response of a self-consistent field is not in it",
             r"a boosted process enters with the frequency it is drawn with; with `collide_now` (no bound) there are no scores",
         ),
@@ -1367,12 +1379,15 @@ class MonteCarloCollisions:
         frequencies: Sequence[Array],
         total: Array,
         nu_max: float,
+        dt: float,
     ) -> ScoreEvents | None:
         """Return the score changes of the ``candidates`` for the watched processes.
 
         ``chosen`` is the index of the process each candidate drew (-1: the
         null collision), ``frequencies`` the frequency of each process at the
-        candidates and ``total`` their sum.
+        candidates and ``total`` their sum. With the probability of a collision
+        ``A = 1 - exp(-total dt)``, a real collision depends on a frequency through
+        ``A`` and the share, a null collision through ``exp(-total dt)``.
         """
         if not self._score_names:
             return None
@@ -1380,17 +1395,19 @@ class MonteCarloCollisions:
         if not set(self._score_names) & set(index_of):
             return None
         null = chosen < 0
+        # d ln A / d nu_k - 1 / total for a real collision (exp overflows above 700)
+        sum_or_one = xp.where(null, 1.0, total)
+        expected = xp.clip(sum_or_one * dt, None, 700.0)
+        shift = (expected / xp.expm1(expected) - 1.0) / sum_or_one
         room = xp.where(null, nu_max - total, 1.0)
+        null_shift = dt / xp.expm1(-room * dt)
         values = xp.zeros((len(self._score_names), int(candidates.shape[0])))
         for row, name in enumerate(self._score_names):
             index = index_of.get(name)
             if index is None:
                 continue
-            values[row] = xp.where(
-                chosen == index,
-                1.0,
-                xp.where(null, -frequencies[index] / room, 0.0),
-            )
+            change = frequencies[index] * xp.where(null, null_shift, shift)
+            values[row] = xp.where(chosen == index, 1.0 + change, change)
         changed = xp.nonzero(xp.any(values != 0.0, axis=0))[0]
         return ScoreEvents(candidates[changed], values[:, changed])
 
@@ -1402,6 +1419,7 @@ class MonteCarloCollisions:
         weights: Array,
         candidates: Array,
         nu_max: float | None,
+        dt: float,
         removed: Array,
         created: dict[str, list[NewMarkers]],
         diagnostics: MCCDiagnostics,
@@ -1409,11 +1427,13 @@ class MonteCarloCollisions:
     ) -> ScoreEvents | None:
         """Collide the ``candidates`` with a real or the null process.
 
-        The process is drawn against ``nu_max``, so a candidate whose real
-        frequency is lower may draw the null collision; with ``nu_max=None``
-        every candidate collides with a real process. Returns the score
-        changes of the candidates when processes of the species are watched
-        (and there is a bound), else None.
+        A candidate, drawn with probability ``1 - exp(-nu_max dt)``, collides so that
+        every marker does with ``1 - exp(-nu dt)`` in a step, ``nu`` its total
+        frequency, and draws the null collision otherwise; the process is drawn in
+        proportion to its frequency. With ``nu_max=None`` every candidate collides
+        with a real process and ``dt`` is not used. Returns the score changes of the
+        candidates when processes of the species are watched (and there is a bound),
+        else None.
         """
         processes = self._processes[species]
         num_candidates = int(candidates.shape[0])
@@ -1465,30 +1485,46 @@ class MonteCarloCollisions:
             )
             for index, process in enumerate(processes)
         ]
-        # Without a bound every candidate collides: the process is drawn in
-        # proportion to its frequency where the marker is.
-        scale = sum(frequencies) if nu_max is None else nu_max
-        cumulative = xp.zeros(num_candidates)
+        total = xp.zeros(num_candidates)
+        for frequency in frequencies:
+            total = total + frequency
         uniform = (
             _kronecker(self._rng, num_candidates)
             if self._stratified
             else self._rng.random(num_candidates)
         )
-        selection = uniform * scale
+        if nu_max is None:
+            # Without a bound every candidate collides.
+            real = xp.ones(num_candidates, dtype=bool)
+            selection = uniform * total
+        else:
+            candidate = -float(np.expm1(-nu_max * dt))
+            reach = uniform * candidate
+            collision = -xp.expm1(-total * dt)
+            real = reach < collision
+            # a total above the bound: every candidate collides
+            limit = xp.where(real, xp.minimum(collision, candidate), 1.0)
+            selection = reach / limit * total
+        # the process of a real collision, in proportion to its frequency
+        cumulative = xp.zeros(num_candidates)
         chosen = xp.full(num_candidates, -1, dtype=int)
+        last = xp.full(num_candidates, len(processes) - 1, dtype=int)
         for index, frequency in enumerate(frequencies):
             cumulative = cumulative + frequency
-            chosen = xp.where((chosen < 0) & (selection < cumulative), index, chosen)
+            chosen = xp.where(
+                real & (chosen < 0) & (selection < cumulative), index, chosen
+            )
+            last = xp.where(frequency > 0.0, index, last)
+        # Rounding can leave a draw just above the sum: the last process that can happen.
+        chosen = xp.where(real & (chosen < 0), last, chosen)
         scores = None
         if nu_max is None:
-            # Rounding can leave a draw just above the sum: the last process.
-            chosen = xp.where(chosen < 0, len(processes) - 1, chosen)
             nu_max = xp.inf
         else:
             scores = self._score_events(
-                processes, candidates, chosen, frequencies, cumulative, nu_max
+                processes, candidates, chosen, frequencies, total, nu_max, dt
             )
-        violations = int(xp.count_nonzero(cumulative > nu_max * (1.0 + 1e-9)))
+        violations = int(xp.count_nonzero(total > nu_max * (1.0 + 1e-9)))
         diagnostics.bound_violations = violations
         if violations and not self._warned_bound:
             warnings.warn(
@@ -1637,6 +1673,7 @@ class MonteCarloCollisions:
         weights: Array,
         candidates: Array,
         nu_max: float,
+        dt: float,
         created: dict[str, list[NewMarkers]],
         diagnostics: MCCDiagnostics,
         consumed: dict[str, list[NewMarkers]],
@@ -1676,6 +1713,7 @@ class MonteCarloCollisions:
             normals,
             uniforms,
             float(nu_max),
+            float(dt),
             float(self._masses[species]),
             *plan.device_arguments(),
             counts,
@@ -1731,6 +1769,7 @@ class MonteCarloCollisions:
         weights: Array,
         candidates: Array,
         nu_max: float,
+        dt: float,
         created: dict[str, list[NewMarkers]],
         diagnostics: MCCDiagnostics,
         consumed: dict[str, list[NewMarkers]],
@@ -1749,6 +1788,7 @@ class MonteCarloCollisions:
                 weights,
                 candidates,
                 nu_max,
+                dt,
                 created,
                 diagnostics,
                 consumed,
@@ -1782,6 +1822,7 @@ class MonteCarloCollisions:
             normals,
             uniforms,
             float(nu_max),
+            float(dt),
             float(self._masses[species]),
             *plan.arguments,
             counts,
@@ -1815,14 +1856,16 @@ class MonteCarloCollisions:
         equations={
             "max_speed": r"g_{\max,b} = v_{\max} + |\mathbf u_b| + 8\sqrt{\frac{e\,T_b F_{T,b}}{M_b}}, \qquad v_{\max} = \max_i |\mathbf v_i|",
             "probability": r"P = 1 - e^{-\nu_{\max}\Delta t}",
-            "selection": r"\sum_{j<k}\nu_j \le R\,\nu_{\max} < \sum_{j\le k}\nu_j \ \Rightarrow\ \text{process } k, \qquad R\,\nu_{\max} \ge \sum_j \nu_j \ \Rightarrow\ \text{null collision}",
-            "rate": r"P\,\frac{\nu_k}{\nu_{\max}} = \nu_k\Delta t + O\big((\nu_{\max}\Delta t)^2\big)",
+            "collision": r"A = 1 - e^{-\nu\Delta t}, \quad \nu = \sum_j\nu_j: \qquad R\,P < A \ \Rightarrow\ \text{collision}, \qquad R\,P \ge A \ \Rightarrow\ \text{null collision}",
+            "selection": r"\sum_{j<k}\nu_j \le \frac{R\,P}{A}\,\nu < \sum_{j\le k}\nu_j \ \Rightarrow\ \text{process } k",
+            "rate": r"P(k) = \frac{\nu_k}{\nu}\big(1 - e^{-\nu\Delta t}\big)",
         },
         assumptions=(
-            r"at most one collision per marker and step, so $\nu_{\max}\Delta t \ll 1$; warns once when $P$ exceeds `max_collision_probability` (0.1)",
+            r"at most one collision per marker and step: a marker collides with the probability of at least one event in $\Delta t$, whatever $\nu_{\max}$, but never twice, so $\nu\Delta t \ll 1$; warns once when $P$ exceeds `max_collision_probability` (0.1)",
             r"with a NumPy generator the gaps between candidates are geometric$(P)$, the same independent draw per marker at O(candidates); other generators draw one number per marker",
-            r"each candidate draws one neutral velocity $\mathbf w$ per background and $R$ uniform in $[0, 1)$; the real frequencies use the density factor where the marker is (exact thinning)",
-            r"candidates whose total frequency exceeds $\nu_{\max}(1 + 10^{-9})$ are counted in `bound_violations` and warned about once: their rate is too low",
+            r"each candidate draws one neutral velocity $\mathbf w$ per background and $R$ uniform in $[0, 1)$; the real frequencies use the density factor where the marker is. The neutral is drawn once per step, so in a warm gas the probability is the mean of $1 - e^{-\nu\Delta t}$ over the partners",
+            r"candidates whose total frequency exceeds $\nu_{\max}(1 + 10^{-9})$ are counted in `bound_violations` and warned about once: they always collide, but they are candidates with $P$ only, so their rate is too low",
+            r"a boosted process enters with $B\,\nu_k$: its events and the rate of its species are those of the boosted frequencies, right to first order in $\nu\Delta t$",
             r"$F_{T,b}$ the largest temperature factor; eight thermal speeds leave about $10^{-15}$ per component for a faster neutral",
         ),
         references=(
@@ -1869,8 +1912,11 @@ class MonteCarloCollisions:
             of the species are watched, the score changes of its markers.
 
         Raises:
-            ValueError: If ``velocities`` does not have three components.
+            ValueError: If ``velocities`` does not have three components, or ``dt``
+                is not finite.
         """
+        if not np.isfinite(dt):
+            raise ValueError(f"the time step must be finite, got {dt}")
         if not in_place:
             velocities = xp.array(velocities, dtype=float, copy=True)
         num_markers = int(velocities.shape[0])
@@ -1904,7 +1950,7 @@ class MonteCarloCollisions:
             # room for the null collisions the scores are read from
             nu_max *= self._score_headroom
 
-        probability = 1.0 - float(np.exp(-nu_max * dt))
+        probability = -float(np.expm1(-nu_max * dt))
         diagnostics.collision_probability = probability
         if probability > self._max_probability and not self._warned_probability:
             warnings.warn(
@@ -1921,6 +1967,8 @@ class MonteCarloCollisions:
             if self._use_kernel and (on_device or isinstance(velocities, np.ndarray))
             else None
         )
+        if on_device and plan is not None and plan.num_processes > _MAX_CUDA_PROCESSES:
+            plan = None
         if plan is not None and on_device:
             # No compaction of the candidates (it would wait for the device): they
             # come from the gaps of a host generator, dead ones are skipped by the
@@ -1946,6 +1994,7 @@ class MonteCarloCollisions:
                 weights,
                 candidates,
                 nu_max,
+                dt,
                 created,
                 diagnostics,
                 consumed,
@@ -1963,6 +2012,7 @@ class MonteCarloCollisions:
             weights,
             candidates,
             nu_max,
+            dt,
             removed,
             created,
             diagnostics,
@@ -2214,6 +2264,7 @@ class MonteCarloCollisions:
             weights,
             candidates,
             None,
+            0.0,
             removed,
             created,
             diagnostics,

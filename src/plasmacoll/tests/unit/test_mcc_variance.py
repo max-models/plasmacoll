@@ -258,16 +258,28 @@ def test_a_watched_species_gets_room_for_null_collisions() -> None:
 
 
 @pytest.mark.parametrize("boost", [1.0, 4.0])
+@pytest.mark.parametrize(("fraction", "steps"), [(0.05, 12), (0.85, 3)])
 def test_the_scores_give_the_derivative_of_the_survivors_of_an_attachment(
-    boost: float,
+    boost: float, fraction: float, steps: int
 ) -> None:
-    """Survivors of ``n`` steps: ``N (1 - q (1 + theta))^n``, ``q`` the attachment per step."""
-    num, steps, fraction = 300_000, 12, 0.05
+    """Survivors of ``n`` steps: ``N (1 - q)^n``, ``q`` the attachment per step.
+
+    With ``nu_max dt`` of 0.05 and of 1.9, where every real collision has a score.
+    """
+    num = 300_000
     # the operator leaves room for the null collisions: twice the drawn frequencies
     drawn = SIGMA_ELASTIC + boost * SIGMA_REACTION
     mcc = _operator(_attaching(boost), scores=["attachment:gas", "elastic:gas"])
     dt = _step(fraction, 2.0 * drawn)
-    q = fraction * SIGMA_REACTION / (2.0 * drawn)
+    path = DENSITY * speed_for(ENERGY, M_E) * dt
+
+    def remaining(attachment: float, elastic: float) -> float:
+        """The survivors with the two cross sections scaled by ``1 + theta``."""
+        reaction = (1.0 + attachment) * boost * SIGMA_REACTION
+        total = reaction + (1.0 + elastic) * SIGMA_ELASTIC
+        q = (1.0 - math.exp(-total * path)) * reaction / total / boost
+        return (1.0 - q) ** steps
+
     velocities = beam(num, ENERGY, M_E)
     positions, weights = xp.zeros((num, 1)), xp.ones(num)
     alive = xp.ones(num, dtype=bool)
@@ -282,20 +294,52 @@ def test_the_scores_give_the_derivative_of_the_survivors_of_an_attachment(
         alive &= ~result.removed
     alive = _host(alive)
     survivors = np.count_nonzero(alive) / num
-    assert survivors == pytest.approx((1.0 - q) ** steps, rel=0.01)
+    expected = remaining(0.0, 0.0)
+    assert survivors == pytest.approx(
+        expected, abs=5.0 * math.sqrt(expected * (1.0 - expected) / num)
+    )
     # the scores have zero mean over all markers ...
     for row in scores:
         assert abs(row.mean()) < 5.0 * row.std() / math.sqrt(num)
-    # ... and weighted with the tally they are its derivative
-    samples = alive * scores[0]
-    derivative = -steps * q * (1.0 - q) ** (steps - 1)
-    assert samples.mean() == pytest.approx(
-        derivative, abs=5.0 * samples.std() / math.sqrt(num)
+    # ... and weighted with the tally they are its derivatives: more elastic collisions
+    # leave fewer steps to the attachment, at most one collision being made in each
+    h = 1.0e-4
+    derivatives = (
+        (remaining(h, 0.0) - remaining(-h, 0.0)) / (2.0 * h),
+        (remaining(0.0, h) - remaining(0.0, -h)) / (2.0 * h),
     )
-    assert samples.std() / math.sqrt(num) < 0.05 * abs(derivative)
-    # the elastic cross section does not change the number of survivors
-    elastic = alive * scores[1]
-    assert abs(elastic.mean()) < 5.0 * elastic.std() / math.sqrt(num)
+    for row, derivative in zip(scores, derivatives, strict=True):
+        samples = alive * row
+        assert samples.mean() == pytest.approx(
+            derivative, abs=5.0 * samples.std() / math.sqrt(num)
+        )
+    samples = alive * scores[0]
+    assert samples.std() / math.sqrt(num) < 0.05 * abs(derivatives[0])
+    if fraction > 0.5:  # large enough to see: the old rule had none
+        assert derivatives[1] > 10.0 * (alive * scores[1]).std() / math.sqrt(num)
+
+
+def test_the_score_of_a_candidate_without_a_frequency_is_zero() -> None:
+    """Below every threshold a candidate draws the null collision, without a NaN."""
+    num = 2000
+    mcc = MonteCarloCollisions(
+        species_masses={"e": M_E, "ion": M_P},
+        backgrounds=[NeutralBackground("gas", DENSITY, 0.0, HEAVY)],
+        processes={"e": _ionizing()[1:]},
+        seed=1,
+        scores=["ionization:gas"],
+    )
+    # half of the markers lie below the threshold of 10 eV
+    velocities = xp.concatenate([beam(num, 5.0, M_E), beam(num, ENERGY, M_E)])
+    with np.errstate(all="raise"):
+        result = mcc.collide(
+            "e", xp.zeros((2 * num, 1)), velocities, xp.ones(2 * num), _step(0.9)
+        )
+    assert result.scores is not None
+    values, indices = _host(result.scores.values), _host(result.scores.indices)
+    assert np.all(np.isfinite(values)) and len(indices) > 0
+    assert indices.min() >= num  # the slow ones carry no score
+    assert result.diagnostics.null_collisions > num // 2
 
 
 def test_collide_species_reports_the_scores_and_the_parents_of_the_products() -> None:
@@ -314,15 +358,16 @@ def test_collide_species_reports_the_scores_and_the_parents_of_the_products() ->
     assert record.names == ("ionization:gas",)
     events = record.events["e"]
     indices, values = _host(events.indices), _host(events.values)
-    ionized = indices[values[0] == 1.0]
+    ionized = indices[values[0] > 0.0]
     assert len(ionized) == diagnostics["e"].counts["ionization:gas"]
     # the ions and the new electrons were born of the electrons that drew ionization
     for product in ("ion", "e"):
         ((incident, parents),) = record.births[product]
         assert incident == "e"
         assert np.array_equal(np.sort(_host(parents)), np.sort(ionized))
-    # the null collisions carry the negative part
-    assert np.all(values[0][values[0] != 1.0] < 0.0)
+    # the null and the elastic collisions carry the negative part
+    assert np.all(values[0][values[0] > 0.0] > 0.9)
+    assert np.any(values[0] < 0.0)
     # without watched processes nothing is reported
     quiet = ScoreRecord()
     _operator(_ionizing()).collide_species(

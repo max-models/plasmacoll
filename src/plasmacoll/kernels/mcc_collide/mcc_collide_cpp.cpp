@@ -91,6 +91,7 @@ void mcc_collide(
     double* normals, const int64_t* normals_shape,
     double* uniforms, const int64_t* uniforms_shape,
     double nu_max,
+    double dt,
     double mass,
     double* background_mass, const int64_t* background_mass_shape,
     double* background_thermal, const int64_t* background_thermal_shape,
@@ -121,6 +122,7 @@ void mcc_collide(
     const int64_t room = product_electron_shape[1];
     std::vector<double> frequency(static_cast<size_t>(num_processes));
     std::vector<Vector> partner(static_cast<size_t>(num_backgrounds));
+    const double candidate = -std::expm1(-nu_max * dt);  // the probability of a candidate
     int64_t num_products = 0;
     double change = 0.0;
     for (int64_t c = 0; c < num_candidates; ++c) {
@@ -145,12 +147,21 @@ void mcc_collide(
             total += frequency[p];
         }
         if (total > nu_max * (1.0 + 1.0e-9)) counts[num_processes + 1] += 1;
+        // a collision with probability 1 - exp(-total dt) per step, whatever the bound; the
+        // process then in proportion to its frequency
+        const double collision = -std::expm1(-total * dt);
+        const double reach = uniform(0) * candidate;
         int64_t chosen = -1;
-        const double selection = uniform(0) * nu_max;
-        double cumulative = 0.0;
-        for (int64_t p = 0; p < num_processes && chosen < 0; ++p) {
-            cumulative += frequency[p];
-            if (selection < cumulative) chosen = p;
+        if (reach < collision) {
+            // a total above the bound: every candidate collides
+            const double selection = reach / std::min(collision, candidate) * total;
+            double cumulative = 0.0;
+            for (int64_t p = 0; p < num_processes; ++p) {
+                if (frequency[p] <= 0.0) continue;
+                chosen = p;  // the last one that can happen, if rounding leaves the sum short
+                cumulative += frequency[p];
+                if (selection < cumulative) break;
+            }
         }
         if (chosen < 0) {
             counts[num_processes] += 1;

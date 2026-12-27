@@ -30,8 +30,8 @@ position and weight of the incident marker.
    centre-of-mass or the lab energy, linear between their points.
 3. **[Null-collision method](/plasmacoll/numerics/mcc/):** the frequency of every process, its
    bound over all speeds, and the step: a marker is a candidate with probability
-   $1 - e^{-\nu_{\max}\Delta t}$ and then collides with process $k$ with probability
-   $\nu_k/\nu_{\max}$:
+   $1 - e^{-\nu_{\max}\Delta t}$, and collides in total with $1 - e^{-\nu\Delta t}$, its own
+   frequency $\nu$, with process $k$ in the share $\nu_k/\nu$:
 
 <MethodCard name="plasmacoll.mcc.MonteCarloCollisions.collide" headingLevel={3} />
 
@@ -106,7 +106,7 @@ $\int \varepsilon^{1/2} F_0\,d\varepsilon = 1$.
 ## Verification
 
 Besides the checks of the cards, the tests compare the collided fraction with
-$(1 - e^{-\nu_{\max}\Delta t})\nu/\nu_{\max}$, the relaxation of ions and electrons with closed
+$1 - e^{-\nu\Delta t}$, the relaxation of ions and electrons with closed
 forms of Maxwell molecules (temperature, drift velocity, Wannier's energy), the Boltzmann solver
 with the Maxwellian and Druyvesteyn distributions, Reid's and the Lucas-Saelee model gases and
 BOLOS, the charge-state fractions and the beam markers with each other, and the fits with the

@@ -24,15 +24,19 @@ where $n_b$ is the neutral density and $E$ the energy the cross section is tabul
    $P = 1 - e^{-\nu_{\max}\Delta t}$. On NumPy the gaps between candidates are drawn from the geometric
    distribution of $P$ (the same independent draw per marker), so the cost scales with the
    candidates, not with all markers. Other generators (CuPy's) draw one number per marker.
-3. **Selection.** Each candidate draws a neutral velocity and a uniform number
-   $R\,\nu_{\max}$ with $R \in [0, 1)$. It undergoes process $k$ if
-   $\sum_{j<k}\nu_j < R\,\nu_{\max} \le \sum_{j\le k}\nu_j$, and a *null* collision (nothing
-   happens) if $R\,\nu_{\max}$ exceeds the total.
+3. **Selection.** Each candidate draws a neutral velocity and a uniform number $R \in [0, 1)$.
+   With its total frequency $\nu = \sum_k\nu_k$ it collides if $R\,P < A = 1 - e^{-\nu\Delta t}$,
+   with the process $k$ for which
+   $\sum_{j<k}\nu_j \le R\,P\,\nu/A < \sum_{j\le k}\nu_j$. Otherwise it draws a *null*
+   collision (nothing happens).
 4. **Kinematics.** The chosen process changes the velocity, removes the marker or creates
    products. See [collision processes](/plasmacoll/guides/collision-processes/).
 
-Real collisions of process $k$ thus happen with probability $P\,\nu_k/\nu_{\max}$ per step. That
-is $\nu_k\Delta t$ to first order, independent of the bound.
+A marker thus collides with probability $1 - e^{-\nu\Delta t}$ per step, the probability of at
+least one event in $\Delta t$, and with process $k$ in the share $\nu_k/\nu$. Neither depends on
+the bound: one fast marker that raises $\nu_{\max}$ takes no collisions from the others.
+(Accepting with $\nu/\nu_{\max}$, as the method is often written, gives $P\,\nu/\nu_{\max}$, up to
+15 % less at $\nu_{\max}\Delta t = 0.6$.)
 
 Steps 3 and 4 run in one compiled kernel (`plasmacoll.kernels.mcc_collide`) for the common case:
 backgrounds without density or temperature profile, tabulated cross sections (`CrossSection`),
@@ -55,16 +59,15 @@ linearly with $g$, which the direct evaluation at $g_{\max}$ covers. With tabula
 sections that evaluation is the tabulated frequency interpolated between the grid speeds
 (and extended as $\nu \propto g$ beyond the grid), which costs no cross-section lookup.
 
-The bound must hold. If a candidate's real total frequency exceeds $\nu_{\max}$, the collision rate
-is underestimated. The operator counts such candidates in `MCCDiagnostics.bound_violations` and
+The bound must hold. If a candidate's real total frequency exceeds $\nu_{\max}$, the candidate
+always collides, but too few markers were candidates: the collision rate is underestimated. The operator counts such candidates in `MCCDiagnostics.bound_violations` and
 warns once.
 
 ## Density profiles and thinning
 
 A background with a profile has density $n_b\,f(\mathbf x)$. The bound uses the largest
 factor $\max f$, and each candidate's real frequency uses the factor at its position. Markers
-where the gas is thin are therefore mostly null collisions. This is thinning of a Poisson process,
-and it is exact.
+where the gas is thin are therefore mostly null collisions. This is thinning of a Poisson process.
 
 A profile is a `DensityProfile` (piecewise linear along one axis) or a
 `FunctionProfile(function, max_factor)` of all position components; any object with a
@@ -111,10 +114,11 @@ estimate of the events; `forced` counts the others.
 ## Choosing the time step
 
 A marker collides at most once per step, and products do not collide in the step that created
-them. Rates are therefore correct to first order in $\nu_{\max}\Delta t$. A population that
-ionizes at constant $\nu$ grows by $(1 + P)$ per step instead of $e^{\nu\Delta t}$, which
+them. Rates are therefore correct to first order in the marker's own $\nu\Delta t$, whatever the
+bound. A population that ionizes at constant $\nu$ grows by $2 - e^{-\nu\Delta t}$ per step instead
+of $e^{\nu\Delta t}$, which
 [the ionization example](/plasmacoll/examples/03-ionization-attachment/) measures. Keep
-$\nu_{\max}\Delta t \lesssim 0.1$ (a few percent error on the rate), or collide every $m$ steps
+$\nu_{\max}\Delta t \lesssim 0.1$ (at most 5 % of the collisions of the fastest markers are lost), or collide every $m$ steps
 with $m\Delta t$ only if $\nu_{\max} m\Delta t$ stays that small.
 
 The operator checks this: `MCCDiagnostics.collision_probability` reports
@@ -131,7 +135,8 @@ Every such event makes the products with the weight $w/B$; the incident marker r
 in one event out of $B$ and is left as it was in the others (`MCCDiagnostics.forced` counts
 those, `counts` the real ones). The expectations are unchanged, and a rare product, such as
 H$^-$ from dissociative attachment, gets $B$ times the markers at $1/B$ of the weight. The bound
-covers the boosted frequency, so $B\,\nu_k\Delta t$ must stay small too.
+covers the boosted frequency, and $\nu$ is the sum of the boosted frequencies, so $B\,\nu_k\Delta t$
+must stay small too: the rates are right to first order in it.
 
 **Stratified sampling.** `MonteCarloCollisions(..., sampling="stratified")` takes every
 $1/P$-th stored marker from a random offset as a candidate, and draws the numbers $R$ of the
@@ -143,8 +148,9 @@ per cell instead of the binomial 35.
 **Scores.** `MonteCarloCollisions(..., scores=[name, ...])` watches processes: under
 $\sigma_k \to (1 + \theta_k)\,\sigma_k$ a candidate's draw has the log-probability derivative
 
-$$s_k = 1 \ \text{(it drew } k\text{)}, \qquad s_k = -\frac{\nu_k}{\nu_{\max} - \sum_j\nu_j} \ \text{(null collision)}, \qquad s_k = 0 \ \text{(another process)}.$$
+$$s_k = \delta_{jk} + \nu_k\left(\frac{\Delta t}{e^{\nu\Delta t} - 1} - \frac{1}{\nu}\right) \ \text{(it drew } j\text{)}, \qquad s_k = -\frac{\nu_k\,\Delta t}{1 - e^{-(\nu_{\max} - \nu)\Delta t}} \ \text{(null collision)}.$$
 
+For small steps the bracket vanishes, and the null collision gives $-\nu_k/(\nu_{\max} - \nu)$.
 `MCCResult.scores` holds these changes per marker (`ScoreEvents`), and
 `collide_species(..., scores=ScoreRecord())` collects them with the parents of the products,
 which inherit their parent's score. Summed along a marker's history to $S_k$, they give the

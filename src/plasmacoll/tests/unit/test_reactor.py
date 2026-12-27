@@ -2,7 +2,7 @@
 
 With ``sigma = K / g`` every marker collides at the constant frequency
 ``nu = n K``. The null-collision method then collides a marker in one step with
-probability ``p = (1 - exp(-s nu dt)) / s`` (``s`` is the bound safety factor)
+probability ``p = 1 - exp(-nu dt)``, whatever the bound,
 and at most once per step, so counts follow ``(1 - p)**steps`` and
 ``(1 + p)**steps`` exactly in expectation.
 """
@@ -36,7 +36,7 @@ GAS_TEMPERATURE = kelvin_to_ev(300.0)
 
 
 def _step_probability(dt: float) -> float:
-    return (1.0 - math.exp(-SAFETY * NU * dt)) / SAFETY
+    return 1.0 - math.exp(-NU * dt)
 
 
 def _operator(process: CollisionProcess, masses: dict[str, float], incident: str):

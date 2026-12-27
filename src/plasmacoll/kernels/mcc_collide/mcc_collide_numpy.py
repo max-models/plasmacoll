@@ -11,8 +11,10 @@ deterministic.
 
 # mypy: ignore-errors
 
-from math import atan, cos, pi, sin, sqrt, tan
+from math import atan, cos, expm1, pi, sin, sqrt, tan
 from typing import TypeVar
+
+import numpy as np
 
 #: The element type of the velocity rows: float32 or float64 storage (the markers'
 #: precision), the arithmetic in float64 for both (every load is converted with ``float``).
@@ -139,6 +141,7 @@ def mcc_collide(
     normals: "float[:,:]",
     uniforms: "float[:,:]",
     nu_max: float,
+    dt: float,
     mass: float,
     background_mass: "float[:]",
     background_thermal: "float[:]",
@@ -165,6 +168,11 @@ def mcc_collide(
 ) -> None:
     """Collide the ``candidates`` of one species with a real or the null process.
 
+    The candidates were drawn with ``1 - exp(-nu_max dt)``. One whose frequencies sum to
+    ``nu`` collides if its first uniform number, times that probability, is below
+    ``1 - exp(-nu dt)``: so a marker collides with this probability in a step, whatever
+    the bound. The process is drawn in proportion to its frequency.
+
     ``vx_all``, ``vy_all``, ``vz_all`` are the velocity components of all ``N``
     markers, updated in place; ``normals`` ``(3 B, C)`` the
     standard normal draws of the neutral velocities (``B`` backgrounds, ``C``
@@ -182,57 +190,65 @@ def mcc_collide(
     num_candidates = candidates.shape[0]
     num_processes = kind.shape[0]
     num_products = 0
+    candidate = -expm1(-nu_max * dt)
+    frequency = np.zeros(num_processes)
     for c in range(num_candidates):
         i = candidates[c]
         vx = float(vx_all[i])
         vy = float(vy_all[i])
         vz = float(vz_all[i])
-        selection = uniforms[0, c] * nu_max
-        cumulative = 0.0
-        chosen = -1
-        gx = 0.0
-        gy = 0.0
-        gz = 0.0
-        g = 0.0
-        wx = 0.0
-        wy = 0.0
-        wz = 0.0
+        total = 0.0
         for p in range(num_processes):
             b = background[p]
-            pwx = background_drift[b, 0] + background_thermal[b] * normals[3 * b, c]
-            pwy = background_drift[b, 1] + background_thermal[b] * normals[3 * b + 1, c]
-            pwz = background_drift[b, 2] + background_thermal[b] * normals[3 * b + 2, c]
-            pgx = vx - pwx
-            pgy = vy - pwy
-            pgz = vz - pwz
-            pg = sqrt(pgx * pgx + pgy * pgy + pgz * pgz)
-            energy = 0.5 * lookup_mass[p] * pg * pg / ELEMENTARY_CHARGE
+            wx = background_drift[b, 0] + background_thermal[b] * normals[3 * b, c]
+            wy = background_drift[b, 1] + background_thermal[b] * normals[3 * b + 1, c]
+            wz = background_drift[b, 2] + background_thermal[b] * normals[3 * b + 2, c]
+            gx = vx - wx
+            gy = vy - wy
+            gz = vz - wz
+            g = sqrt(gx * gx + gy * gy + gz * gz)
             sigma = _sigma(
-                energy,
+                0.5 * lookup_mass[p] * g * g / ELEMENTARY_CHARGE,
                 table_energy,
                 table_sigma,
                 table_start[p],
                 table_length[p],
                 threshold[p],
             )
-            cumulative = cumulative + density[p] * sigma * pg
-            if chosen < 0 and selection < cumulative:
-                chosen = p
-                gx = pgx
-                gy = pgy
-                gz = pgz
-                g = pg
-                wx = pwx
-                wy = pwy
-                wz = pwz
-        if cumulative > nu_max * (1.0 + 1.0e-9):
+            frequency[p] = density[p] * sigma * g
+            total = total + frequency[p]
+        if total > nu_max * (1.0 + 1.0e-9):
             counts[num_processes + 1] += 1
+        collision = -expm1(-total * dt)
+        reach = uniforms[0, c] * candidate
+        chosen = -1
+        if reach < collision:
+            # a total above the bound: every candidate collides
+            selection = reach / min(collision, candidate) * total
+            cumulative = 0.0
+            for p in range(num_processes):
+                if frequency[p] <= 0.0:
+                    continue
+                chosen = (
+                    p  # the last one that can happen, if rounding leaves the sum short
+                )
+                cumulative = cumulative + frequency[p]
+                if selection < cumulative:
+                    break
         if chosen < 0:
             counts[num_processes] += 1
             continue
         counts[chosen] += 1
         weight_sums[chosen] += weights[i]
         p = chosen
+        b = background[p]
+        wx = background_drift[b, 0] + background_thermal[b] * normals[3 * b, c]
+        wy = background_drift[b, 1] + background_thermal[b] * normals[3 * b + 1, c]
+        wz = background_drift[b, 2] + background_thermal[b] * normals[3 * b + 2, c]
+        gx = vx - wx
+        gy = vy - wy
+        gz = vz - wz
+        g = sqrt(gx * gx + gy * gy + gz * gz)
         neutral_mass = background_mass[background[p]]
         total_mass = mass + neutral_mass
         reduced_mass = mass * neutral_mass / total_mass

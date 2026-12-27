@@ -55,7 +55,7 @@ src/plasmacoll/
   fake_data.py           fabricated H2 DA level cross sections (always warn)
   _types.py, _profiling.py   Array alias; the "plasmacoll" profiling tag
   kernels/               compiled kernels, one folder each (see below)
-    mcc_collide/           the MCC step: _pyccel.py, _numpy.py, _cuda.cu
+    mcc_collide/           the MCC step: _cpp.cpp, _numpy.py, _cuda.cu
     max_squared_speed/     speed bound reduction: _pyccel.py, _numpy.py (no CUDA)
     coulomb_collide_intra/ Coulomb pairs within a species: _pyccel.py, _numpy.py, _cuda.cu
     coulomb_collide_inter/ Coulomb pairs between species:  _pyccel.py, _numpy.py, _cuda.cu
@@ -123,7 +123,8 @@ file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_ref
    At construction it tabulates per species the running maximum of the collision frequency
    over relative speed (`_running_frequency_bound`), which `frequency_bound` uses for
    `nu_max`.
-5. **Step.** `collide` per species: draws candidates with probability `1 - exp(-nu_max dt)`,
+5. **Step.** `collide` per species: draws candidates with probability `1 - exp(-nu_max dt)`
+   (a marker then collides with `1 - exp(-nu dt)`, its own frequency),
    samples a neutral partner per candidate, picks a process or the null collision, applies
    the kinematics in the centre-of-mass frame, returns an `MCCResult`. `collide_species`
    loops over species on `MarkerSet`s, removes consumed markers and adds the products only
@@ -163,7 +164,7 @@ sets (`argon`, `janev`, `hydrogen_elastic`, `hydrogen_beam_on_h2`), `surfaces`, 
   card), kinematics in `mcc.py` (`collide` and its helpers), and `boltzmann.py` (`_KINDS`)
   if electrons use it.
 - Change scattering angles -> `scattering_cosine` in `mcc.py` and the same model codes in
-  `kernels/mcc_collide/mcc_collide_pyccel.py` and `mcc_collide_cuda.cu`.
+  `kernels/mcc_collide/mcc_collide_cpp.cpp`, `mcc_collide_numpy.py` and `mcc_collide_cuda.cu`.
 - Change ionization energy sharing -> `mcc.py` and `kernels/mcc_collide/*` (EQUAL, UNIFORM,
   OPAL codes).
 - Why a species skips the compiled kernel -> `_KernelPlan.build` in `mcc.py`.
