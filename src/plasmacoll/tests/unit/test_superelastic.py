@@ -178,9 +178,8 @@ def test_sampled_rate_matches_the_maxwellian_rate_coefficient(temperature) -> No
             "e", electrons.positions, electrons.velocities, electrons.weights, dt
         )
         events += result.diagnostics.counts[inverse.name]
-        # the null-collision method collides with P = 1 - exp(-nu_max dt) per step
-        probability = result.diagnostics.collision_probability
-        expected += num * upper * k_s * dt * probability / -math.log1p(-probability)
+        # linear in dt: 4e-4 events per marker
+        expected += num * upper * k_s * dt
     assert events > 1500
     assert abs(events - expected) < 3.0 * math.sqrt(expected)
 

@@ -44,8 +44,8 @@ def _origin(num: int):
 # --------------------------------------------------------------------- #
 # Collision rates
 # --------------------------------------------------------------------- #
-def test_collision_probability_matches_null_collision_rate() -> None:
-    """The fraction of markers that collide per step is (1 - exp(-nu_max dt)) nu / nu_max."""
+def test_collision_probability_matches_the_frequency() -> None:
+    """The fraction of markers that collide per step is 1 - exp(-nu dt)."""
     density, sigma, energy = 1.0e20, 1.0e-19, 10.0
     mcc = operator(
         [CollisionProcess("elastic", "gas", constant(sigma))],
@@ -60,8 +60,7 @@ def test_collision_probability_matches_null_collision_rate() -> None:
     result = mcc.collide("e", _origin(num), beam(num, energy, M_E), _ones(num), dt)
 
     nu = density * sigma * speed
-    nu_max = mcc.frequency_bound("e", speed)
-    expected = (1.0 - math.exp(-nu_max * dt)) * nu / nu_max
+    expected = 1.0 - math.exp(-nu * dt)
     collided = result.diagnostics.counts["elastic:gas"] / num
     tolerance = 5.0 * math.sqrt(expected * (1.0 - expected) / num)
     assert collided == pytest.approx(expected, abs=tolerance)
@@ -95,13 +94,152 @@ def test_null_collisions_reject_in_proportion_to_frequency() -> None:
     rotated = xp.abs(result.velocities[:, 0] - initial) > 1e-6 * initial
     slow_rate = float(xp.mean(rotated[:num]))
     fast_rate = float(xp.mean(rotated[num:]))
-    nu_max = mcc.frequency_bound("e", fast_speed)
-    probability = 1.0 - math.exp(-nu_max * dt)
-    expected_slow = probability * density * 1.0e-20 * slow_speed / nu_max
-    expected_fast = probability * density * 4.0e-20 * fast_speed / nu_max
+    expected_slow = 1.0 - math.exp(-density * 1.0e-20 * slow_speed * dt)
+    expected_fast = 1.0 - math.exp(-density * 4.0e-20 * fast_speed * dt)
     for rate, expected in ((slow_rate, expected_slow), (fast_rate, expected_fast)):
         tolerance = 5.0 * math.sqrt(expected * (1.0 - expected) / num)
         assert rate == pytest.approx(expected, abs=tolerance)
+
+
+def _two_processes(use_kernel: bool, **options) -> MonteCarloCollisions:
+    """Elastic and excitation, 3 to 1, on a cold gas at rest: known frequencies."""
+    return MonteCarloCollisions(
+        species_masses={"e": M_E},
+        backgrounds=[NeutralBackground("gas", 1.0e20, 0.0, HEAVY)],
+        processes={
+            "e": [
+                CollisionProcess("elastic", "gas", constant(3.0e-20)),
+                CollisionProcess(
+                    "excitation", "gas", constant(1.0e-20), energy_loss=0.01
+                ),
+            ]
+        },
+        seed=21,
+        use_kernel=use_kernel,
+        **options,
+    )
+
+
+@pytest.mark.parametrize("sampling", ["random", "stratified"])
+@pytest.mark.parametrize("use_kernel", [True, False])
+@pytest.mark.parametrize("fastest", [1.0, 10.0])
+@pytest.mark.parametrize("bound", [0.1, 0.6, 2.0])
+def test_every_marker_collides_at_its_own_rate(
+    bound: float, fastest: float, use_kernel: bool, sampling: str
+) -> None:
+    """``1 - exp(-nu dt)`` per step in the shares ``nu_k / nu``, whatever sets the bound.
+
+    One marker, 10 times faster than the others, raises ``nu_max`` for all of them.
+    """
+    num, steps, speed = 20_000, 10, 1.0e6
+    mcc = _two_processes(use_kernel, sampling=sampling)
+    assert (mcc.kernel_plan("e") is not None) and mcc._use_kernel == use_kernel
+    velocities = xp.zeros((num, 3))
+    velocities[:, 0] = speed
+    velocities[num // 2, 0] = fastest * speed
+    dt = bound / mcc.frequency_bound("e", fastest * speed)
+    counts = np.zeros(2)
+    for _ in range(steps):
+        result = mcc.collide("e", _origin(num), velocities, _ones(num), dt)
+        assert result.diagnostics.bound_violations == 0
+        counts += list(result.diagnostics.counts.values())
+    p = 1.0 - math.exp(-1.0e20 * 4.0e-20 * speed * dt)
+    fast = 1.0 - math.exp(-1.0e20 * 4.0e-20 * fastest * speed * dt)
+    expected = steps * ((num - 1) * p + fast)
+    assert counts.sum() == pytest.approx(
+        expected, abs=3.0 * math.sqrt(expected * (1.0 - p))
+    )
+    total = counts.sum()
+    assert counts[0] == pytest.approx(
+        0.75 * total, abs=3.0 * math.sqrt(total * 0.75 * 0.25)
+    )
+
+
+@pytest.mark.parametrize("scores", [(), ("excitation:gas",)])
+def test_the_rate_follows_a_density_profile_at_a_large_step(scores) -> None:
+    """With a profile and with a watched process: the probability of the local density."""
+    profile = DensityProfile(axis=0, positions=[0.0, 1.0], factors=[0.0, 1.0])
+    gas = NeutralBackground("gas", 1.0e20, 0.0, HEAVY, profile=profile)
+    mcc = MonteCarloCollisions(
+        species_masses={"e": M_E},
+        backgrounds=[gas],
+        processes=_two_processes(False).processes,
+        seed=5,
+        scores=scores,
+    )
+    num, speed = 200_000, 1.0e6
+    positions = xp.asarray(np.repeat([0.0, 0.1, 1.0], num)[:, None])
+    velocities = xp.zeros((3 * num, 3))
+    velocities[:, 0] = speed
+    dt = 1.5 / (1.0e20 * 4.0e-20 * speed)
+    result = mcc.collide("e", positions, velocities, _ones(3 * num), dt)
+    collided = xp.to_numpy(xp.any(result.velocities != velocities, axis=1))
+    for fraction, factor in zip(
+        collided.reshape(3, num).mean(axis=1), (0.0, 0.1, 1.0), strict=True
+    ):
+        p = 1.0 - math.exp(-1.5 * factor)
+        assert fraction == pytest.approx(p, abs=4.0 * math.sqrt(p * (1 - p) / num))
+
+
+@pytest.mark.parametrize("use_kernel", [True, False])
+def test_the_probability_in_a_warm_gas_is_the_mean_over_the_partners(
+    use_kernel,
+) -> None:
+    """The neutral is drawn once per step: the mean of ``1 - exp(-nu dt)``."""
+    num, thermal, sigma = 200_000, 1.0e3, 1.0e-19
+    temperature = M_HE * thermal**2 / ELEMENTARY_CHARGE  # eV
+    mcc = MonteCarloCollisions(
+        species_masses={"ion": M_HE},
+        backgrounds=[NeutralBackground("gas", 1.0e20, temperature, M_HE)],
+        processes={"ion": [CollisionProcess("elastic", "gas", constant(sigma))]},
+        seed=4,
+        use_kernel=use_kernel,
+    )
+    # markers at rest: the relative speed is that of the partner
+    speeds = thermal * np.sqrt(np.random.default_rng(1).chisquare(3, 2_000_000))
+    dt = 1.0 / (1.0e20 * sigma * speeds.mean())
+    exponents = 1.0e20 * sigma * speeds * dt
+    expected = -np.expm1(-exponents).mean()
+    error = 5.0 * math.sqrt(expected * (1.0 - expected) / num)
+    assert 1.0 - math.exp(-1.0) - expected > 3.0 * error  # not that of the mean speed
+    result = mcc.collide("ion", _origin(num), xp.zeros((num, 3)), _ones(num), dt)
+    assert result.diagnostics.real_collisions / num == pytest.approx(
+        expected, abs=error
+    )
+
+
+@pytest.mark.parametrize("use_kernel", [True, False])
+def test_a_huge_step_makes_one_collision_per_marker(use_kernel: bool) -> None:
+    num = 1000
+    mcc = _two_processes(use_kernel)
+    velocities = beam(num, 10.0, M_E)
+    with pytest.warns(RuntimeWarning, match="collision probability per step"):
+        result = mcc.collide("e", _origin(num), velocities, _ones(num), dt=1.0e10)
+    assert result.diagnostics.real_collisions == num
+    assert min(result.diagnostics.counts.values()) > 0
+    for dt in (math.inf, math.nan, -1.0e-9):
+        with pytest.raises(
+            ValueError, match="time step must be finite and not negative"
+        ):
+            mcc.collide("e", _origin(num), velocities, _ones(num), dt=dt)
+
+
+@pytest.mark.parametrize("use_kernel", [True, False])
+def test_a_marker_above_the_bound_always_collides(monkeypatch, use_kernel) -> None:
+    """Every candidate, in the shares of the processes, and counted as a violation."""
+    num, speed = 100_000, 1.0e6
+    mcc = _two_processes(use_kernel)
+    nu = 1.0e20 * 4.0e-20 * speed
+    monkeypatch.setattr(mcc, "frequency_bound", lambda species, speeds: nu / 2.0)
+    velocities = xp.zeros((num, 3))
+    velocities[:, 0] = speed
+    with pytest.warns(RuntimeWarning, match="frequency bound"):
+        result = mcc.collide("e", _origin(num), velocities, _ones(num), 1.0 / nu)
+    seen = result.diagnostics
+    assert seen.null_collisions == 0
+    assert seen.bound_violations == seen.candidates == seen.real_collisions
+    assert seen.candidates == pytest.approx(num * (1.0 - math.exp(-0.5)), rel=0.02)
+    assert seen.counts["elastic:gas"] == pytest.approx(0.75 * seen.candidates, rel=0.02)
 
 
 def test_frequency_bound_covers_all_speeds() -> None:
@@ -365,10 +503,11 @@ def test_charge_transfer_removes_the_incident_and_creates_the_ion() -> None:
     num = 1000
     velocities = xp.zeros((num, 3))
     velocities[:, 2] = 3.0e4
-    result = mcc.collide("H+", _origin(num), velocities, xp.full(num, 7.0), dt=1.0e-3)
+    result = mcc.collide("H+", _origin(num), velocities, xp.full(num, 7.0), dt=1.0e-9)
     num_removed = int(xp.count_nonzero(result.removed))
-    # the bound safety factor leaves a percent or so of candidates null
-    assert num_removed == result.diagnostics.counts["cx_h2"] > 0.95 * num
+    # nu dt = 1e22 * 1e-17 * 3e4 * 1e-9 = 3: 95 % collide
+    assert num_removed == result.diagnostics.counts["cx_h2"]
+    assert 0.92 * num < num_removed < 0.98 * num
     (ion,) = result.created["H2+"]
     assert ion.velocities.shape == (num_removed, 3)
     assert bool(xp.all(ion.velocities == 0.0))  # a cold molecule is at rest
@@ -686,6 +825,10 @@ def test_tiny_probability_can_leave_no_candidates() -> None:
     mcc = operator([CollisionProcess("elastic", "gas", constant(1.0e-18))], {"e": M_E})
     result = mcc.collide("e", _origin(10), beam(10, 10.0, M_E), _ones(10), dt=1.0e-30)
     assert result.diagnostics.candidates == 0
+    # not rounded to zero: nu dt = 1e20 * 1e-18 * v * dt
+    expected = 1.0e2 * speed_for(10.0, M_E) * 1.0e-30
+    assert expected < 1.0e-20
+    assert result.diagnostics.collision_probability == pytest.approx(expected, abs=0.0)
 
 
 def test_collisions_need_three_velocity_components() -> None:

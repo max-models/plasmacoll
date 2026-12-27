@@ -8,12 +8,12 @@ sidebar:
 Besides unit tests of every kind's kinematics (exact energy loss, energy sharing, isotropy,
 products), the test suite checks the operator in a 0D reactor against closed-form solutions. With
 Maxwell-molecule cross sections the frequency $\nu = nK$ is constant. The method then collides a
-marker within one step with probability $p = (1 - e^{-s\nu\Delta t})/s$, where $s$ is the bound
-safety factor, and the expectations are exact functions of the step count:
+marker within one step with probability $p = 1 - e^{-\nu\Delta t}$, whatever the bound,
+and the expectations are exact functions of the step count:
 
 | Test                                         | Expectation                                                                          | Tolerance |
 | -------------------------------------------- | ------------------------------------------------------------------------------------ | --------- |
-| collided fraction in one step                | $(1 - e^{-\nu_{\max}\Delta t})\,\nu/\nu_{\max}$                                       | 5σ        |
+| collided fraction in one step                | $1 - e^{-\nu\Delta t}$                                                                 | 5σ        |
 | attachment, electron survival                | $(1 - p)^n$                                                                          | 2 %       |
 | ionization, electron growth                  | $(1 + p)^n$, and $n_e - n_i$ constant                                                 | 2 %       |
 | equal-mass elastic, mean energy              | $\tfrac32kT_g + (E_0 - \tfrac32kT_g)\,e^{-\nu_{\rm eff}t/2}$                           | 2 %       |

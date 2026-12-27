@@ -570,8 +570,9 @@ def _anderson_safeguarded(
     growth: float,
     max_rejects: int,
 ) -> tuple[list[Array], Array]:
-    """Return the next iterate of safeguarded Anderson's acceleration (type II), one mix per cell,
-    and the cells that have converged.
+    """Return the next iterate of safeguarded Anderson's acceleration and the converged cells.
+
+    The acceleration is of type II, with one mix per cell.
 
     ``residual`` is ``g(x) - x`` of the last iterate (scaled by the Gaussian widths) and
     ``image`` its ``g(x)``; ``history_f`` and ``history_g`` hold the differences of the
@@ -614,7 +615,9 @@ def _anderson_safeguarded(
     better = ~reject & (r < state["best"])
     state["best"] = xp.where(better, r, state["best"])
     for k, s in enumerate(species):
-        state["best_g"][k] = xp.where(better[s.keys][None, :], image[k], state["best_g"][k])
+        state["best_g"][k] = xp.where(
+            better[s.keys][None, :], image[k], state["best_g"][k]
+        )
 
     # restart: forget every difference that involves a rejected iterate
     restart = reject | state["restarted"]
@@ -654,7 +657,9 @@ def _anderson_safeguarded(
     used = xp.where(converged | reject | (state["n_rejects"] >= max_rejects), 0, used)
     state["accelerated"] = used > 0
     keep = xp.arange(depth)[None, :] >= depth - used[:, None]
-    gram = xp.where(keep[:, :, None] & keep[:, None, :], gram, xp.eye(depth)[None, :, :])
+    gram = xp.where(
+        keep[:, :, None] & keep[:, None, :], gram, xp.eye(depth)[None, :, :]
+    )
     rhs = xp.where(keep, rhs / norm, 0.0)
     gamma = xp.linalg.solve(gram, rhs[:, :, None])[:, :, 0] / norm
     mixed = []

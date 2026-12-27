@@ -1,5 +1,5 @@
-// The CUDA version (GPU) of the mcc_collide kernel; mcc_collide_pyccel.py next to this
-// file is the Pyccel version (CPU) and documents the arguments and the algorithm.
+// The CUDA version (GPU) of the mcc_collide kernel; mcc_collide_numpy.py next to this
+// file is the NumPy version (CPU) and documents the arguments and the algorithm.
 // One thread per candidate (launch with n_threads = the number of candidates).
 //
 // Differences from the CPU version, which loops over the candidates:
@@ -8,7 +8,7 @@
 //  * the counters are summed per block in shared memory and added to `counts` once
 //    per block; the products are appended through an atomic counter kept in
 //    counts[num_processes + 2] (their order is not that of the candidates), and
-//    `energy_change[0]` is summed per warp;
+//    `energy_change[0]` is summed per block;
 //  * the weight sums per process are summed per block in shared memory as well;
 //  * `counts`, `weight_sums` and `energy_change` must be zeroed before the launch.
 // The candidates are distinct markers, so the velocity writes do not race.
@@ -93,6 +93,7 @@ void mcc_collide(
     Array2D<double> normals,
     Array2D<double> uniforms,
     double nu_max,
+    double dt,
     double mass,
     Array1D<double> background_mass,
     Array1D<double> background_thermal,
@@ -121,8 +122,10 @@ void mcc_collide(
     const long long num_processes = kind.shape[0];
     __shared__ unsigned long long block_counts[MCC_MAX_PROCESSES + 2];
     __shared__ double block_weights[MCC_MAX_PROCESSES];
+    __shared__ double block_change[1];
     for (int k = threadIdx.x; k < num_processes + 2; k += blockDim.x) block_counts[k] = 0;
     for (int k = threadIdx.x; k < num_processes; k += blockDim.x) block_weights[k] = 0.0;
+    if (threadIdx.x == 0) block_change[0] = 0.0;
     __syncthreads();
 
     const long long c = blockDim.x * (long long)blockIdx.x + threadIdx.x;
@@ -131,34 +134,49 @@ void mcc_collide(
         const long long i = candidates(c);
         if (alive.shape[0] == 0 || alive(i) != 0) {
             const double vx = (double)vx_all(i), vy = (double)vy_all(i), vz = (double)vz_all(i);
-            const double selection = uniforms(0, c) * nu_max;
-            double cumulative = 0.0;
-            long long chosen = -1;
-            double gx = 0, gy = 0, gz = 0, g = 0, wx = 0, wy = 0, wz = 0;
+            double frequency[MCC_MAX_PROCESSES];
+            double total = 0.0;
             for (long long p = 0; p < num_processes; ++p) {
                 const long long b = background(p);
-                const double pwx = background_drift(b, 0) + background_thermal(b) * normals(3 * b, c);
-                const double pwy = background_drift(b, 1) + background_thermal(b) * normals(3 * b + 1, c);
-                const double pwz = background_drift(b, 2) + background_thermal(b) * normals(3 * b + 2, c);
-                const double pgx = vx - pwx, pgy = vy - pwy, pgz = vz - pwz;
+                const double pgx = vx - (background_drift(b, 0) + background_thermal(b) * normals(3 * b, c));
+                const double pgy = vy - (background_drift(b, 1) + background_thermal(b) * normals(3 * b + 1, c));
+                const double pgz = vz - (background_drift(b, 2) + background_thermal(b) * normals(3 * b + 2, c));
                 const double pg = sqrt(pgx * pgx + pgy * pgy + pgz * pgz);
                 const double energy = 0.5 * lookup_mass(p) * pg * pg / ELEMENTARY_CHARGE;
                 const double sigma = mcc_sigma(energy, table_energy, table_sigma,
                                                table_start(p), table_length(p), threshold(p));
-                cumulative += density(p) * sigma * pg;
-                if (chosen < 0 && selection < cumulative) {
-                    chosen = p; gx = pgx; gy = pgy; gz = pgz; g = pg;
-                    wx = pwx; wy = pwy; wz = pwz;
+                frequency[p] = density(p) * sigma * pg;
+                total += frequency[p];
+            }
+            if (total > nu_max * (1.0 + 1.0e-9)) atomicAdd(&block_counts[num_processes + 1], 1ull);
+            // a collision with probability 1 - exp(-total dt) per step, whatever the bound; the
+            // process then in proportion to its frequency
+            const double collision = -expm1(-total * dt);
+            const double candidate = -expm1(-nu_max * dt);
+            const double reach = uniforms(0, c) * candidate;
+            long long chosen = -1;
+            if (reach < collision) {
+                // a total above the bound: every candidate collides
+                const double selection = reach / fmin(collision, candidate) * total;
+                double cumulative = 0.0;
+                for (long long p = 0; p < num_processes && chosen < 0; ++p) {
+                    cumulative += frequency[p];
+                    if (selection < cumulative) chosen = p;
                 }
             }
-            if (cumulative > nu_max * (1.0 + 1.0e-9)) atomicAdd(&block_counts[num_processes + 1], 1ull);
             if (chosen < 0) {
                 atomicAdd(&block_counts[num_processes], 1ull);
             } else {
                 const long long p = chosen;
                 atomicAdd(&block_counts[p], 1ull);
                 cunumpy_atomic_add(&block_weights[p], weights(i));
-                const double neutral_mass = background_mass(background(p));
+                const long long b = background(p);
+                const double wx = background_drift(b, 0) + background_thermal(b) * normals(3 * b, c);
+                const double wy = background_drift(b, 1) + background_thermal(b) * normals(3 * b + 1, c);
+                const double wz = background_drift(b, 2) + background_thermal(b) * normals(3 * b + 2, c);
+                const double gx = vx - wx, gy = vy - wy, gz = vz - wz;
+                const double g = sqrt(gx * gx + gy * gy + gz * gz);
+                const double neutral_mass = background_mass(b);
                 const double total_mass = mass + neutral_mass;
                 const double reduced_mass = mass * neutral_mass / total_mass;
                 const double cx = (mass * vx + neutral_mass * wx) / total_mass;
@@ -219,10 +237,10 @@ void mcc_collide(
             }
         }
     }
-    for (int offset = 16; offset > 0; offset >>= 1)
-        change += __shfl_down_sync(0xffffffffu, change, offset);
-    if ((threadIdx.x & 31) == 0 && change != 0.0) cunumpy_atomic_add(&energy_change(0), change);
+    if (change != 0.0) cunumpy_atomic_add(&block_change[0], change);
     __syncthreads();
+    if (threadIdx.x == 0 && block_change[0] != 0.0)
+        cunumpy_atomic_add(&energy_change(0), block_change[0]);
     for (int k = threadIdx.x; k < num_processes + 2; k += blockDim.x)
         if (block_counts[k]) cunumpy_atomic_add((unsigned long long*)&counts(k), block_counts[k]);
     for (int k = threadIdx.x; k < num_processes; k += blockDim.x)

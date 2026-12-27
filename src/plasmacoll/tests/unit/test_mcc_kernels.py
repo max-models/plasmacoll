@@ -5,9 +5,12 @@ The cross sections are synthetic, not physical data.
 
 from __future__ import annotations
 
+from typing import Any
+
 import cunumpy as xp
 import numpy as np
 import pytest
+from cunumpy.kernel_testing import emulate_cuda_kernel, emulation_compiler
 
 from plasmacoll import CollisionProcess, CrossSection, MonteCarloCollisions
 from plasmacoll.background import NeutralBackground, Profile
@@ -48,7 +51,7 @@ def _operator(scattering: str, sharing: str) -> MonteCarloCollisions:
 @pytest.mark.parametrize("scattering", ["isotropic", "vahedi_surendra", "okhrimovskyy"])
 @pytest.mark.parametrize("sharing", ["equal", "uniform", "opal"])
 def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> None:
-    """The Pyccel kernel and the same source run as Python give the same step."""
+    """The C++ and the NumPy version give the same step."""
     mcc = _operator(scattering, sharing)
     plan = mcc.kernel_plan("e")
     assert plan is not None
@@ -63,21 +66,23 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
     uniforms = rng.random((6, num_candidates))
     fastest = float(np.sqrt(np.max(np.sum(start**2, axis=0)))) + 1.0e5
     nu_max = mcc.frequency_bound("e", fastest)
+    dt = 0.7 / nu_max
     outputs = {}
-    for implementation in ("pyccel", "numpy"):
+    for implementation in ("cpp", "numpy"):
         velocities = start.copy()
-        counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
         weight_sums = np.zeros(plan.num_processes)
         parents = np.empty(num_candidates, dtype=np.int64)
         electrons = np.empty((3, num_candidates))
         ions = np.empty((3, num_candidates))
         energy = np.zeros(1)
         with xp.kernels.use_host_kernel_implementation(implementation):
-            made = MCC_COLLIDE(
+            MCC_COLLIDE(
                 velocities[0], velocities[1], velocities[2], weights, candidates,
-                normals, uniforms, nu_max, M_E, *plan.arguments,
+                normals, uniforms, nu_max, dt, M_E, *plan.arguments,
                 counts, weight_sums, parents, electrons, ions, energy,
             )  # fmt: skip
+        made = counts[-1]
         outputs[implementation] = (
             velocities,
             counts,
@@ -87,12 +92,103 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
             ions[:, :made],
             energy,
         )
-    for compiled, python in zip(outputs["pyccel"], outputs["numpy"], strict=True):
+    for compiled, python in zip(outputs["cpp"], outputs["numpy"], strict=True):
         np.testing.assert_allclose(compiled, python, rtol=1.0e-12, atol=0.0)
-    counts = outputs["pyccel"][1]
+    counts = outputs["cpp"][1]
     assert counts[:4].min() > 0  # every process happened
-    assert outputs["pyccel"][2].min() > 0  # their weights summed
-    assert counts[-1] == 0  # no bound violation under the operator's bound
+    assert outputs["cpp"][2].min() > 0  # their weights summed
+    assert counts[-2] == 0  # no bound violation under the operator's bound
+
+
+def _run_versions(
+    mcc, start, weights, alive, candidates, normals, uniforms, nu_max, dt
+):
+    """The step of the NumPy, the C++ and the emulated CUDA kernel, products by parent."""
+    plan = mcc.kernel_plan("e")
+    assert plan is not None
+    outputs = {}
+    for name in ("numpy", "cpp", "cuda"):
+        rows = start.copy()
+        # the CUDA kernel skips the dead candidates, the others do not get them
+        columns = slice(None) if name == "cuda" else alive[candidates]
+        chosen = candidates[columns]
+        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
+        weight_sums = np.zeros(plan.num_processes)
+        parents = np.empty(chosen.size, dtype=np.int64)
+        electrons, ions = np.empty((3, chosen.size)), np.empty((3, chosen.size))
+        energy = np.zeros(1)
+        arguments = (
+            rows[0], rows[1], rows[2], weights, chosen,
+            np.ascontiguousarray(normals[:, columns]),
+            np.ascontiguousarray(uniforms[:, columns]),
+            nu_max, dt, M_E, *plan.arguments,
+            counts, weight_sums, parents, electrons, ions, energy,
+        )  # fmt: skip
+        if name == "cuda":
+            if emulation_compiler() is None:
+                continue
+            device: Any = MCC_COLLIDE.cuda_kernel
+            emulate_cuda_kernel(
+                device.instantiate(Real=start.dtype.type),
+                *arguments,
+                alive.view(np.int8),
+                n_threads=chosen.size,
+            )
+        else:
+            host: Any = MCC_COLLIDE.host_kernel
+            assert host.kernel.get(name) is not None
+            with xp.kernels.use_host_kernel_implementation(name):
+                MCC_COLLIDE(*arguments)
+        made = counts[-1]
+        order = np.argsort(parents[:made])
+        outputs[name] = (
+            rows, counts, weight_sums, parents[:made][order],
+            electrons[:, :made][:, order], ions[:, :made][:, order], energy,
+        )  # fmt: skip
+    return outputs
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("bound", [0.01, 0.7, 30.0])
+def test_the_versions_agree(dtype, bound: float) -> None:
+    """C++, NumPy and the emulated CUDA kernel, with dead, slow and too fast markers."""
+    mcc = _operator("vahedi_surendra", "opal")
+    rng = np.random.default_rng(8)
+    num, num_candidates = 1000, 600
+    start = (rng.standard_normal((3, num)) * 3.0e6).astype(dtype)
+    start[:, ::7] = 0.0  # below every threshold but that of the elastic processes
+    alive = rng.random(num) < 0.8
+    candidates = np.sort(rng.choice(num, num_candidates, replace=False))
+    # a third of the markers lie above this bound, some of them far above it
+    nu_max = 0.6 * mcc.frequency_bound("e", 4.0e6)
+    outputs = _run_versions(
+        mcc,
+        start,
+        rng.uniform(0.5, 1.5, num),
+        alive,
+        candidates.astype(np.int64),
+        rng.standard_normal((6, num_candidates)),
+        rng.random((6, num_candidates)),
+        nu_max,
+        bound / nu_max,
+    )
+    reference = outputs["numpy"]
+    assert reference[1][:4].min() > 0  # every process
+    assert reference[1][-2] > 100  # bound violations
+    if bound < 1.0:
+        assert reference[1][-3] > 0  # null collisions
+    for values_of in outputs.values():
+        for values, expected in zip(values_of, reference, strict=True):
+            scale = np.abs(expected).max(initial=0.0)
+            tolerance = 1.0e-6 if values.dtype == np.float32 else 1.0e-11
+            np.testing.assert_allclose(values, expected, rtol=0, atol=tolerance * scale)
+
+
+def test_the_gaps_of_a_tiny_probability_do_not_overflow() -> None:
+    rng = np.random.default_rng(0)
+    for probability in (1.0e-300, 1.0e-20, 1.0e-18, 1.0e-12):
+        for _ in range(200):
+            assert _geometric_candidates(rng, 1000, probability).size == 0
 
 
 @pytest.mark.parametrize("count", [1, 1001, 50001])
@@ -130,19 +226,21 @@ def test_mcc_kernel_takes_float32_velocities() -> None:
     nu_max = mcc.frequency_bound(
         "e", float(np.sqrt(np.max(np.sum(start**2.0, axis=0)))) + 1e5
     )
+    dt = 0.7 / nu_max
     results = {}
     for dtype in (np.float32, np.float64):
         velocities = start.astype(dtype)
-        counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
         weight_sums = np.zeros(plan.num_processes)
         parents = np.empty(num_candidates, dtype=np.int64)
         electrons, ions = np.empty((3, num_candidates)), np.empty((3, num_candidates))
         energy = np.zeros(1)
-        made = MCC_COLLIDE(
+        MCC_COLLIDE(
             velocities[0], velocities[1], velocities[2], weights, candidates,
-            normals, uniforms, nu_max, M_E, *plan.arguments,
+            normals, uniforms, nu_max, dt, M_E, *plan.arguments,
             counts, weight_sums, parents, electrons, ions, energy,
         )  # fmt: skip
+        made = counts[-1]
         results[dtype] = (velocities, counts, electrons[:, :made], energy, weight_sums)
     single, double = results[np.float32], results[np.float64]
     assert single[0].dtype == np.float32
@@ -212,3 +310,29 @@ def test_the_kernel_plan_leaves_the_other_cases_to_the_array_operations() -> Non
         )
         is None
     )
+
+
+@pytest.mark.parametrize(("num", "expected"), [(62, True), (63, False)])
+def test_more_processes_than_the_cuda_kernel_holds(monkeypatch, num, expected) -> None:
+    """On the device they run the array operations: the kernel counts 62 at most."""
+    mcc = MonteCarloCollisions(
+        species_masses={"e": M_E},
+        backgrounds=[NeutralBackground("gas", 1.0e20, 0.0, M_HE)],
+        processes={
+            "e": [
+                CollisionProcess(
+                    "elastic", "gas", CrossSection.constant(1e-21), f"elastic {k}"
+                )
+                for k in range(num)
+            ]
+        },
+        seed=1,
+    )
+    called = []
+    monkeypatch.setattr("plasmacoll.mcc.xp.is_gpu", lambda array: True)
+    monkeypatch.setattr("plasmacoll.mcc._fake_cupy", lambda: False)
+    monkeypatch.setattr(mcc, "_collide_kernel", lambda *args: called.append(args))
+    velocities = xp.ones((100, 3)) * 1.0e6
+    result = mcc.collide("e", xp.zeros((100, 1)), velocities, xp.ones(100), 1.0e-6)
+    assert bool(called) == expected
+    assert (result.diagnostics.real_collisions > 0) != expected

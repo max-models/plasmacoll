@@ -150,10 +150,12 @@ def test_dissociative_fragments_share_the_energy_back_to_back() -> None:
         energy_release=release,
     )
     operator = _operator([process])
-    electrons = ParticleArrays.maxwellian(20_000, M_E, 1.0, seed=4)
+    electrons = ParticleArrays.maxwellian(400_000, M_E, 1.0, seed=4)
+    # nu dt of about 0.01: at a large one fast electrons collide once at most
     result = operator.collide(
-        "e", electrons.positions, electrons.velocities, electrons.weights, 1.0e-9
+        "e", electrons.positions, electrons.velocities, electrons.weights, 2.0e-11
     )
+    assert result.diagnostics.collision_probability < 0.1
     first, second = (xp.to_numpy(b.velocities) for b in result.created["H"])
     count = result.diagnostics.counts[process.name]
     assert len(first) == len(second) == count > 0

@@ -121,9 +121,8 @@ def test_the_collision_rate_follows_the_target_density_where_each_marker_is() ->
     collided = xp.abs(result.velocities[:, 1]) + xp.abs(result.velocities[:, 2]) > 0
     left = float(xp.mean(collided[: num // 2]))
     right = float(xp.mean(collided[num // 2 :]))
-    nu_max = mcc.frequency_bound("e", speed)
     for fraction, n in ((left, low), (right, 2.0 * low)):
-        expected = (1.0 - math.exp(-nu_max * dt)) * n * sigma * speed / nu_max
+        expected = 1.0 - math.exp(-n * sigma * speed * dt)
         tolerance = 5.0 * math.sqrt(expected * (1.0 - expected) / (num // 2))
         assert fraction == pytest.approx(expected, abs=tolerance)
 
