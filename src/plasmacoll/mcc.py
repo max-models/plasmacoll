@@ -1768,29 +1768,28 @@ class MonteCarloCollisions:
         uniforms = self._rng.random((6, num))
         if self._stratified:
             uniforms[0] = _kronecker(self._rng, num)
-        counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        # the last slots: null collisions, bound violations, products
+        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
         weight_sums = np.zeros(plan.num_processes)
         parents = np.empty(num, dtype=np.int64)
         electrons = np.empty((3, num))
         ions = np.empty((3, num))
         energy = np.zeros(1)
-        num_products = int(
-            kernel(
-                *components,
-                np.ascontiguousarray(weights, dtype=float),
-                np.ascontiguousarray(candidates, dtype=np.int64),
-                normals,
-                uniforms,
-                float(nu_max),
-                float(self._masses[species]),
-                *plan.arguments,
-                counts,
-                weight_sums,
-                parents,
-                electrons,
-                ions,
-                energy,
-            )
+        kernel(
+            *components,
+            np.ascontiguousarray(weights, dtype=float),
+            np.ascontiguousarray(candidates, dtype=np.int64),
+            normals,
+            uniforms,
+            float(nu_max),
+            float(self._masses[species]),
+            *plan.arguments,
+            counts,
+            weight_sums,
+            parents,
+            electrons,
+            ions,
+            energy,
         )
         for axis, copy in enumerate(copied):
             if copy:
@@ -1806,7 +1805,7 @@ class MonteCarloCollisions:
             electrons,
             ions,
             energy,
-            num_products,
+            int(counts[-1]),
             created,
             diagnostics,
             consumed,

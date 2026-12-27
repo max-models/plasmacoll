@@ -48,7 +48,7 @@ def _operator(scattering: str, sharing: str) -> MonteCarloCollisions:
 @pytest.mark.parametrize("scattering", ["isotropic", "vahedi_surendra", "okhrimovskyy"])
 @pytest.mark.parametrize("sharing", ["equal", "uniform", "opal"])
 def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> None:
-    """The Pyccel kernel and the same source run as Python give the same step."""
+    """The C++ and the NumPy version give the same step."""
     mcc = _operator(scattering, sharing)
     plan = mcc.kernel_plan("e")
     assert plan is not None
@@ -64,20 +64,21 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
     fastest = float(np.sqrt(np.max(np.sum(start**2, axis=0)))) + 1.0e5
     nu_max = mcc.frequency_bound("e", fastest)
     outputs = {}
-    for implementation in ("pyccel", "numpy"):
+    for implementation in ("cpp", "numpy"):
         velocities = start.copy()
-        counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
         weight_sums = np.zeros(plan.num_processes)
         parents = np.empty(num_candidates, dtype=np.int64)
         electrons = np.empty((3, num_candidates))
         ions = np.empty((3, num_candidates))
         energy = np.zeros(1)
         with xp.kernels.use_host_kernel_implementation(implementation):
-            made = MCC_COLLIDE(
+            MCC_COLLIDE(
                 velocities[0], velocities[1], velocities[2], weights, candidates,
                 normals, uniforms, nu_max, M_E, *plan.arguments,
                 counts, weight_sums, parents, electrons, ions, energy,
             )  # fmt: skip
+        made = counts[-1]
         outputs[implementation] = (
             velocities,
             counts,
@@ -87,12 +88,12 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
             ions[:, :made],
             energy,
         )
-    for compiled, python in zip(outputs["pyccel"], outputs["numpy"], strict=True):
+    for compiled, python in zip(outputs["cpp"], outputs["numpy"], strict=True):
         np.testing.assert_allclose(compiled, python, rtol=1.0e-12, atol=0.0)
-    counts = outputs["pyccel"][1]
+    counts = outputs["cpp"][1]
     assert counts[:4].min() > 0  # every process happened
-    assert outputs["pyccel"][2].min() > 0  # their weights summed
-    assert counts[-1] == 0  # no bound violation under the operator's bound
+    assert outputs["cpp"][2].min() > 0  # their weights summed
+    assert counts[-2] == 0  # no bound violation under the operator's bound
 
 
 @pytest.mark.parametrize("count", [1, 1001, 50001])
@@ -133,16 +134,17 @@ def test_mcc_kernel_takes_float32_velocities() -> None:
     results = {}
     for dtype in (np.float32, np.float64):
         velocities = start.astype(dtype)
-        counts = np.zeros(plan.num_processes + 2, dtype=np.int64)
+        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
         weight_sums = np.zeros(plan.num_processes)
         parents = np.empty(num_candidates, dtype=np.int64)
         electrons, ions = np.empty((3, num_candidates)), np.empty((3, num_candidates))
         energy = np.zeros(1)
-        made = MCC_COLLIDE(
+        MCC_COLLIDE(
             velocities[0], velocities[1], velocities[2], weights, candidates,
             normals, uniforms, nu_max, M_E, *plan.arguments,
             counts, weight_sums, parents, electrons, ions, energy,
         )  # fmt: skip
+        made = counts[-1]
         results[dtype] = (velocities, counts, electrons[:, :made], energy, weight_sums)
     single, double = results[np.float32], results[np.float64]
     assert single[0].dtype == np.float32

@@ -64,7 +64,7 @@ where = [ "src" ]
 
 [tool.setuptools.package-data]
 "*" = [ "py.typed" ]
-plasmacoll = [ "kernels/*.cuh", "kernels/*/*.cu" ]
+plasmacoll = [ "kernels/*.cuh", "kernels/*/*.cu", "kernels/*/*.cpp" ]
 
 [tool.ruff]
 target-version = "py310"
@@ -81,14 +81,19 @@ ignore = [ "E501" ] # line length is handled by the formatter
 pydocstyle.convention = "google"
 per-file-ignores."**/tests/**" = [ "D" ]
 per-file-ignores."*.ipynb" = [ "D" ]
-# the Pyccel kernels: type annotations Pyccel reads, plain helper functions
+# the kernels: type annotations that Pyccel or cunumpy reads, plain helper functions
 per-file-ignores."src/plasmacoll/kernels/*/*_pyccel.py" = [ "D", "F722", "F821", "UP" ]
+per-file-ignores."src/plasmacoll/kernels/mcc_collide/mcc_collide_numpy.py" = [ "D", "F722", "F821", "UP" ]
 
 [tool.pyright]
 include = [ "src" ]
 venvPath = "."
 venv = ".venv"
-exclude = [ "**/tests", "src/plasmacoll/kernels/*/*_pyccel.py" ]
+exclude = [
+  "**/tests",
+  "src/plasmacoll/kernels/*/*_pyccel.py",
+  "src/plasmacoll/kernels/mcc_collide/mcc_collide_numpy.py",
+]
 pythonVersion = "3.10"
 typeCheckingMode = "standard"
 
@@ -118,8 +123,11 @@ python-version = "3.10"
 
 [tool.ty.src]
 include = [ "src" ]
-# the Pyccel kernels: Pyccel's array annotations, e.g. float[:]
-exclude = [ "src/plasmacoll/kernels/*/*_pyccel.py" ]
+# the kernels' array annotations, e.g. float[:]
+exclude = [
+  "src/plasmacoll/kernels/*/*_pyccel.py",
+  "src/plasmacoll/kernels/mcc_collide/mcc_collide_numpy.py",
+]
 
 [tool.ty.analysis]
 # CuPy is optional and not installed in CI
