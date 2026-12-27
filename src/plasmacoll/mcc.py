@@ -1911,10 +1911,10 @@ class MonteCarloCollisions:
 
         Raises:
             ValueError: If ``velocities`` does not have three components, or ``dt``
-                is not finite.
+                is negative or not finite.
         """
-        if not np.isfinite(dt):
-            raise ValueError(f"the time step must be finite, got {dt}")
+        if not 0.0 <= dt < np.inf:  # also a NaN
+            raise ValueError(f"the time step must be finite and not negative, got {dt}")
         if not in_place:
             velocities = xp.array(velocities, dtype=float, copy=True)
         num_markers = int(velocities.shape[0])

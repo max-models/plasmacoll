@@ -12,7 +12,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   3 % at `nu_max dt = 0.18`, 15 % at 0.6. The scores of watched processes follow the new
   probability: every real collision of a species changes them, not only that of the watched
   process. Seeded runs change. A marker above the bound keeps the shares of its processes.
-- A time step that is not finite is refused, and more than 62 processes on the GPU run the array
+- A time step that is negative or not finite is refused, and more than 62 processes on the GPU run the array
   operations instead of overrunning the kernel's counters.
 
 ### Added

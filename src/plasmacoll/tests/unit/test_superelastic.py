@@ -178,6 +178,7 @@ def test_sampled_rate_matches_the_maxwellian_rate_coefficient(temperature) -> No
             "e", electrons.positions, electrons.velocities, electrons.weights, dt
         )
         events += result.diagnostics.counts[inverse.name]
+        # linear in dt: 4e-4 events per marker
         expected += num * upper * k_s * dt
     assert events > 1500
     assert abs(events - expected) < 3.0 * math.sqrt(expected)

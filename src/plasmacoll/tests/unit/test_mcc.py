@@ -182,6 +182,33 @@ def test_the_rate_follows_a_density_profile_at_a_large_step(scores) -> None:
 
 
 @pytest.mark.parametrize("use_kernel", [True, False])
+def test_the_probability_in_a_warm_gas_is_the_mean_over_the_partners(
+    use_kernel,
+) -> None:
+    """The neutral is drawn once per step: the mean of ``1 - exp(-nu dt)``."""
+    num, thermal, sigma = 200_000, 1.0e3, 1.0e-19
+    temperature = M_HE * thermal**2 / ELEMENTARY_CHARGE  # eV
+    mcc = MonteCarloCollisions(
+        species_masses={"ion": M_HE},
+        backgrounds=[NeutralBackground("gas", 1.0e20, temperature, M_HE)],
+        processes={"ion": [CollisionProcess("elastic", "gas", constant(sigma))]},
+        seed=4,
+        use_kernel=use_kernel,
+    )
+    # markers at rest: the relative speed is that of the partner
+    speeds = thermal * np.sqrt(np.random.default_rng(1).chisquare(3, 2_000_000))
+    dt = 1.0 / (1.0e20 * sigma * speeds.mean())
+    exponents = 1.0e20 * sigma * speeds * dt
+    expected = -np.expm1(-exponents).mean()
+    error = 5.0 * math.sqrt(expected * (1.0 - expected) / num)
+    assert 1.0 - math.exp(-1.0) - expected > 3.0 * error  # not that of the mean speed
+    result = mcc.collide("ion", _origin(num), xp.zeros((num, 3)), _ones(num), dt)
+    assert result.diagnostics.real_collisions / num == pytest.approx(
+        expected, abs=error
+    )
+
+
+@pytest.mark.parametrize("use_kernel", [True, False])
 def test_a_huge_step_makes_one_collision_per_marker(use_kernel: bool) -> None:
     num = 1000
     mcc = _two_processes(use_kernel)
@@ -190,8 +217,10 @@ def test_a_huge_step_makes_one_collision_per_marker(use_kernel: bool) -> None:
         result = mcc.collide("e", _origin(num), velocities, _ones(num), dt=1.0e10)
     assert result.diagnostics.real_collisions == num
     assert min(result.diagnostics.counts.values()) > 0
-    for dt in (math.inf, math.nan):
-        with pytest.raises(ValueError, match="time step must be finite"):
+    for dt in (math.inf, math.nan, -1.0e-9):
+        with pytest.raises(
+            ValueError, match="time step must be finite and not negative"
+        ):
             mcc.collide("e", _origin(num), velocities, _ones(num), dt=dt)
 
 
