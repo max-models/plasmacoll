@@ -227,13 +227,9 @@ def mcc_collide(
             selection = reach / min(collision, candidate) * total
             cumulative = 0.0
             for p in range(num_processes):
-                if frequency[p] <= 0.0:
-                    continue
-                chosen = (
-                    p  # the last one that can happen, if rounding leaves the sum short
-                )
                 cumulative = cumulative + frequency[p]
                 if selection < cumulative:
+                    chosen = p
                     break
         if chosen < 0:
             counts[num_processes] += 1

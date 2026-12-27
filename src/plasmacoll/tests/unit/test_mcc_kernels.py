@@ -100,41 +100,28 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
     assert counts[-2] == 0  # no bound violation under the operator's bound
 
 
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize("bound", [0.01, 0.7, 30.0])
-def test_the_versions_agree(dtype, bound: float) -> None:
-    """C++, NumPy and the emulated CUDA kernel, with dead, slow and too fast markers."""
-    mcc = _operator("vahedi_surendra", "opal")
+def _run_versions(
+    mcc, start, weights, alive, candidates, normals, uniforms, nu_max, dt
+):
+    """The step of the NumPy, the C++ and the emulated CUDA kernel, products by parent."""
     plan = mcc.kernel_plan("e")
     assert plan is not None
-    rng = np.random.default_rng(8)
-    num, num_candidates = 500, 300
-    start = (rng.standard_normal((3, num)) * 3.0e6).astype(dtype)
-    start[:, ::7] = 0.0  # below every threshold but that of the elastic processes
-    weights = rng.uniform(0.5, 1.5, num)
-    alive = rng.random(num) < 0.8
-    candidates = np.sort(rng.choice(num, num_candidates, replace=False)).astype(
-        np.int64
-    )
-    normals = rng.standard_normal((3 * plan.num_backgrounds, num_candidates))
-    uniforms = rng.random((6, num_candidates))
-    nu_max = mcc.frequency_bound("e", 4.0e6)  # some markers are faster
     outputs = {}
     for name in ("numpy", "cpp", "cuda"):
         rows = start.copy()
-        living = alive[candidates]
-        num_run = num_candidates if name == "cuda" else int(living.sum())
-        columns = slice(None) if name == "cuda" else living
+        # the CUDA kernel skips the dead candidates, the others do not get them
+        columns = slice(None) if name == "cuda" else alive[candidates]
+        chosen = candidates[columns]
         counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
         weight_sums = np.zeros(plan.num_processes)
-        parents = np.empty(num_run, dtype=np.int64)
-        electrons, ions = np.empty((3, num_run)), np.empty((3, num_run))
+        parents = np.empty(chosen.size, dtype=np.int64)
+        electrons, ions = np.empty((3, chosen.size)), np.empty((3, chosen.size))
         energy = np.zeros(1)
         arguments = (
-            rows[0], rows[1], rows[2], weights, candidates[columns],
+            rows[0], rows[1], rows[2], weights, chosen,
             np.ascontiguousarray(normals[:, columns]),
             np.ascontiguousarray(uniforms[:, columns]),
-            nu_max, bound / nu_max, M_E, *plan.arguments,
+            nu_max, dt, M_E, *plan.arguments,
             counts, weight_sums, parents, electrons, ions, energy,
         )  # fmt: skip
         if name == "cuda":
@@ -142,10 +129,10 @@ def test_the_versions_agree(dtype, bound: float) -> None:
                 continue
             device: Any = MCC_COLLIDE.cuda_kernel
             emulate_cuda_kernel(
-                device.instantiate(Real=dtype),
+                device.instantiate(Real=start.dtype.type),
                 *arguments,
                 alive.view(np.int8),
-                n_threads=num_run,
+                n_threads=chosen.size,
             )
         else:
             host: Any = MCC_COLLIDE.host_kernel
@@ -158,13 +145,40 @@ def test_the_versions_agree(dtype, bound: float) -> None:
             rows, counts, weight_sums, parents[:made][order],
             electrons[:, :made][:, order], ions[:, :made][:, order], energy,
         )  # fmt: skip
+    return outputs
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("bound", [0.01, 0.7, 30.0])
+def test_the_versions_agree(dtype, bound: float) -> None:
+    """C++, NumPy and the emulated CUDA kernel, with dead, slow and too fast markers."""
+    mcc = _operator("vahedi_surendra", "opal")
+    rng = np.random.default_rng(8)
+    num, num_candidates = 1000, 600
+    start = (rng.standard_normal((3, num)) * 3.0e6).astype(dtype)
+    start[:, ::7] = 0.0  # below every threshold but that of the elastic processes
+    alive = rng.random(num) < 0.8
+    candidates = np.sort(rng.choice(num, num_candidates, replace=False))
+    # a third of the markers lie above this bound, some of them far above it
+    nu_max = 0.6 * mcc.frequency_bound("e", 4.0e6)
+    outputs = _run_versions(
+        mcc,
+        start,
+        rng.uniform(0.5, 1.5, num),
+        alive,
+        candidates.astype(np.int64),
+        rng.standard_normal((6, num_candidates)),
+        rng.random((6, num_candidates)),
+        nu_max,
+        bound / nu_max,
+    )
     reference = outputs["numpy"]
     assert reference[1][:4].min() > 0  # every process
-    assert reference[1][-2] > 0  # bound violations
+    assert reference[1][-2] > 100  # bound violations
     if bound < 1.0:
         assert reference[1][-3] > 0  # null collisions
-    for name in outputs:
-        for values, expected in zip(outputs[name], reference, strict=True):
+    for values_of in outputs.values():
+        for values, expected in zip(values_of, reference, strict=True):
             scale = np.abs(expected).max(initial=0.0)
             tolerance = 1.0e-6 if values.dtype == np.float32 else 1.0e-11
             np.testing.assert_allclose(values, expected, rtol=0, atol=tolerance * scale)

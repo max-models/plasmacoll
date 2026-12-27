@@ -159,11 +159,9 @@ void mcc_collide(
                 // a total above the bound: every candidate collides
                 const double selection = reach / fmin(collision, candidate) * total;
                 double cumulative = 0.0;
-                for (long long p = 0; p < num_processes; ++p) {
-                    if (frequency[p] <= 0.0) continue;
-                    chosen = p;  // the last one that can happen, if rounding leaves the sum short
+                for (long long p = 0; p < num_processes && chosen < 0; ++p) {
                     cumulative += frequency[p];
-                    if (selection < cumulative) break;
+                    if (selection < cumulative) chosen = p;
                 }
             }
             if (chosen < 0) {

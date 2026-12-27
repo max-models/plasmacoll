@@ -319,21 +319,36 @@ def test_the_scores_give_the_derivative_of_the_survivors_of_an_attachment(
         assert derivatives[1] > 10.0 * (alive * scores[1]).std() / math.sqrt(num)
 
 
-def test_the_score_of_a_candidate_without_a_frequency_is_zero() -> None:
-    """Below every threshold a candidate draws the null collision, without a NaN."""
+@pytest.mark.parametrize("longer", [1.0, 1.0e3, 1.0e300])
+def test_the_score_of_a_candidate_without_a_frequency_is_zero(longer: float) -> None:
+    """Below every threshold a candidate draws the null collision, without a NaN.
+
+    Also in a step so long that ``exp(nu dt)`` overflows.
+    """
     num = 2000
     mcc = MonteCarloCollisions(
         species_masses={"e": M_E, "ion": M_P},
         backgrounds=[NeutralBackground("gas", DENSITY, 0.0, HEAVY)],
-        processes={"e": _ionizing()[1:]},
+        processes={
+            "e": [
+                CollisionProcess(
+                    "elastic", "gas", constant(SIGMA_ELASTIC, threshold=10.0)
+                ),
+                *_ionizing()[1:],
+            ]
+        },
         seed=1,
         scores=["ionization:gas"],
     )
     # half of the markers lie below the threshold of 10 eV
     velocities = xp.concatenate([beam(num, 5.0, M_E), beam(num, ENERGY, M_E)])
-    with np.errstate(all="raise"):
+    with np.errstate(over="raise", invalid="raise", divide="raise"):
         result = mcc.collide(
-            "e", xp.zeros((2 * num, 1)), velocities, xp.ones(2 * num), _step(0.9)
+            "e",
+            xp.zeros((2 * num, 1)),
+            velocities,
+            xp.ones(2 * num),
+            longer * _step(0.9),
         )
     assert result.scores is not None
     values, indices = _host(result.scores.values), _host(result.scores.indices)

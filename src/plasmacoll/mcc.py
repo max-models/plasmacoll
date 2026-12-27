@@ -1508,17 +1508,15 @@ class MonteCarloCollisions:
         # the process of a real collision, in proportion to its frequency
         cumulative = xp.zeros(num_candidates)
         chosen = xp.full(num_candidates, -1, dtype=int)
-        last = xp.full(num_candidates, len(processes) - 1, dtype=int)
         for index, frequency in enumerate(frequencies):
             cumulative = cumulative + frequency
             chosen = xp.where(
                 real & (chosen < 0) & (selection < cumulative), index, chosen
             )
-            last = xp.where(frequency > 0.0, index, last)
-        # Rounding can leave a draw just above the sum: the last process that can happen.
-        chosen = xp.where(real & (chosen < 0), last, chosen)
         scores = None
         if nu_max is None:
+            # Rounding can leave a draw just above the sum: the last process.
+            chosen = xp.where(chosen < 0, len(processes) - 1, chosen)
             nu_max = xp.inf
         else:
             scores = self._score_events(
