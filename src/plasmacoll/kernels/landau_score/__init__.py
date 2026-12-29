@@ -1,6 +1,6 @@
 """The landau_score kernel: the gradient of the discrete entropy of every marker.
 
-Pyccel, NumPy and CUDA versions with the same arguments: one CUDA thread per marker
+C++, Pyccel, NumPy and CUDA versions with the same arguments: one CUDA thread per marker
 (the first array, the cell of every marker, sets the thread count). `plasmacoll.landau`
 calls it.
 """

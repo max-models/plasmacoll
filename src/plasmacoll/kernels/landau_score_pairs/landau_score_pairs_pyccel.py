@@ -1,6 +1,7 @@
 """The gradient of the discrete entropy of every marker, each pair of a cell once.
 
-The Pyccel version (CPU) of the ``landau_score_pairs`` kernel;
+The Pyccel version (CPU) of the ``landau_score_pairs`` kernel, run where the C++ one
+(``landau_score_pairs_cpp.cpp``) cannot be built;
 ``landau_score_pairs_numpy.py`` next to this file runs it as plain Python, with the
 same arguments. :mod:`plasmacoll.landau` calls it.
 """

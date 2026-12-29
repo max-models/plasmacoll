@@ -297,7 +297,9 @@ def _max_squared_speed(velocities: Array) -> float:
             # component rows, e.g. a slice of component-major storage: compiled
             from plasmacoll.kernels.max_squared_speed import kernel
 
-            return float(kernel(rows[0], rows[1], rows[2]))
+            result = np.zeros(1)
+            kernel(rows[0], rows[1], rows[2], result)
+            return float(result[0])
         return float(np.einsum("ij,ij->i", velocities, velocities).max())
     return float(xp.max(xp.sum(velocities**2, axis=1)))
 
@@ -1662,6 +1664,28 @@ class MonteCarloCollisions:
             )
         )
 
+    def _local_gas(
+        self, plan: _KernelPlan, positions: Array, candidates: Array, normals: Array
+    ) -> Array:
+        """Return the density factors ``(B, C)`` where the ``candidates`` are.
+
+        ``(B, 0)`` when no background has a density profile. The temperature profiles
+        scale the ``normals`` ``(3 B, C)`` of the neutral velocities in place.
+        """
+        gases = [self._backgrounds[name] for name in plan.backgrounds]
+        profiled = any(gas.profile is not None for gas in gases)
+        if not profiled and all(gas.temperature_profile is None for gas in gases):
+            return xp.empty((len(gases), 0))
+        where = positions[candidates]
+        factors = xp.ones((len(gases), int(candidates.shape[0]) if profiled else 0))
+        for index, gas in enumerate(gases):
+            if gas.profile is not None:
+                factors[index] = gas.density_factor(where)
+            if gas.temperature_profile is not None:
+                warmth = xp.clip(gas.temperature_profile(where), 0.0, None)
+                normals[3 * index : 3 * index + 3] *= xp.sqrt(warmth)
+        return factors
+
     def _collide_kernel_device(
         self,
         species: str,
@@ -1689,6 +1713,7 @@ class MonteCarloCollisions:
             for row, copy in zip(components, copied, strict=True)
         ]
         normals = self._rng.standard_normal((3 * plan.num_backgrounds, num))
+        density_factor = self._local_gas(plan, positions, candidates, normals)
         uniforms = self._rng.random((6, num))
         if self._stratified:
             uniforms[0] = _kronecker(self._rng, num)
@@ -1710,6 +1735,7 @@ class MonteCarloCollisions:
             xp.asarray(candidates, dtype=xp.int64),
             normals,
             uniforms,
+            density_factor,
             float(nu_max),
             float(dt),
             float(self._masses[species]),
@@ -1803,6 +1829,7 @@ class MonteCarloCollisions:
             for row, copy in zip(components, copied, strict=True)
         ]
         normals = self._rng.standard_normal((3 * plan.num_backgrounds, num))
+        density_factor = self._local_gas(plan, positions, candidates, normals)
         uniforms = self._rng.random((6, num))
         if self._stratified:
             uniforms[0] = _kronecker(self._rng, num)
@@ -1819,6 +1846,7 @@ class MonteCarloCollisions:
             np.ascontiguousarray(candidates, dtype=np.int64),
             normals,
             uniforms,
+            density_factor,
             float(nu_max),
             float(dt),
             float(self._masses[species]),
@@ -2038,8 +2066,7 @@ class MonteCarloCollisions:
         """Return the arrays of the compiled collision step of ``species``, or None.
 
         The compiled kernel (``plasmacoll.kernels.mcc_collide``) covers the
-        common case: every background of the species without density or
-        temperature profile, tabulated cross sections (`CrossSection`), and
+        common case: tabulated cross sections (`CrossSection`), and
         processes of the kinds ``elastic`` and ``excitation`` (no products),
         ``backscatter`` (no products) and ``ionization`` by the species itself
         (an ``electron`` of the species and one ``ion`` species for all). Other
@@ -2328,7 +2355,7 @@ class _KernelPlan:
 
     names: tuple[str, ...]
     arguments: tuple[Any, ...]
-    num_backgrounds: int
+    backgrounds: tuple[str, ...]
     ion_species: str | None
     ionization_background: str | None
     _device_arguments: tuple[Any, ...] | None = None
@@ -2337,6 +2364,11 @@ class _KernelPlan:
     def num_processes(self) -> int:
         """The number of processes."""
         return len(self.names)
+
+    @property
+    def num_backgrounds(self) -> int:
+        """The number of backgrounds of the processes."""
+        return len(self.backgrounds)
 
     def device_arguments(self) -> tuple[Any, ...]:
         """The per-process arrays on the device, copied once."""
@@ -2361,12 +2393,6 @@ class _KernelPlan:
         ion_species = set()
         ionizing = set()
         for process in processes:
-            background = collisions._backgrounds[process.background]
-            if (
-                background.profile is not None
-                or background.temperature_profile is not None
-            ):
-                return None
             if type(process.cross_section) is not CrossSection:
                 return None
             if process.kind not in _KERNEL_KINDS:
@@ -2441,7 +2467,7 @@ class _KernelPlan:
         return cls(
             names=tuple(p.name for p in processes),
             arguments=arguments,
-            num_backgrounds=len(bgs),
+            backgrounds=tuple(backgrounds),
             ion_species=next(iter(ion_species), None),
             ionization_background=next(iter(ionizing), None),
         )

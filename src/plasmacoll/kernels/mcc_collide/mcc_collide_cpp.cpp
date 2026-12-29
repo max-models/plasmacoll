@@ -90,6 +90,7 @@ void mcc_collide(
     int64_t* candidates, const int64_t* candidates_shape,
     double* normals, const int64_t* normals_shape,
     double* uniforms, const int64_t* uniforms_shape,
+    double* density_factor, const int64_t* density_factor_shape,
     double nu_max,
     double dt,
     double mass,
@@ -120,6 +121,7 @@ void mcc_collide(
     const int64_t num_backgrounds = background_mass_shape[0];
     const int64_t drawn = normals_shape[1], columns = uniforms_shape[1];
     const int64_t room = product_electron_shape[1];
+    const int64_t factors = density_factor_shape[1];  // 0: every background is uniform
     std::vector<double> frequency(static_cast<size_t>(num_processes));
     std::vector<Vector> partner(static_cast<size_t>(num_backgrounds));
     const double candidate = -std::expm1(-nu_max * dt);  // the probability of a candidate
@@ -141,7 +143,9 @@ void mcc_collide(
             const Vector& w = partner[background[p]];
             const double speed = norm({vx - w.x, vy - w.y, vz - w.z});
             const double energy = 0.5 * lookup_mass[p] * speed * speed / ELEMENTARY_CHARGE;
-            frequency[p] = density[p] * speed *
+            const double local =
+                factors == 0 ? density[p] : density[p] * density_factor[background[p] * factors + c];
+            frequency[p] = local * speed *
                            cross_section(energy, table_energy + table_start[p],
                                          table_sigma + table_start[p], table_length[p], threshold[p]);
             total += frequency[p];

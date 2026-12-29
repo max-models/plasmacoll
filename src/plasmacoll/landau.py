@@ -44,8 +44,8 @@ options. When MPI ranks share cells (``reduce``), each rank collides its own mar
 with the rate of the whole plasma, as the binary collisions do.
 
 The kernels are ``plasmacoll.kernels.landau_density``, ``landau_score`` and
-``landau_drift`` (Pyccel, NumPy and CUDA versions, one thread per marker), and
-``landau_density_pairs``, ``landau_score_pairs`` and ``landau_drift_pairs`` (Pyccel and
+``landau_drift`` (C++, Pyccel, NumPy and CUDA versions, one thread per marker), and
+``landau_density_pairs``, ``landau_score_pairs`` and ``landau_drift_pairs`` (C++, Pyccel and
 NumPy, the threads sharing the cells, each pair once; the drifts of both species of a
 pair from one evaluation).
 

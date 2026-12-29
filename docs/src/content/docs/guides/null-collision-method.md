@@ -38,12 +38,13 @@ the bound: one fast marker that raises $\nu_{\max}$ takes no collisions from the
 (Accepting with $\nu/\nu_{\max}$, as the method is often written, gives $P\,\nu/\nu_{\max}$, up to
 15 % less at $\nu_{\max}\Delta t = 0.6$.)
 
-Steps 3 and 4 run in one compiled kernel (`plasmacoll.kernels.mcc_collide`) for the common case:
-backgrounds without density or temperature profile, tabulated cross sections (`CrossSection`),
-and processes of the kinds `elastic`, `excitation`, `backscatter` and ionization by the
-species itself, with any scattering model and energy sharing. `MonteCarloCollisions.kernel_plan`
-says whether a species takes it; the others run the array operations, as does everything on
-CuPy. Both draw the same distributions; `use_kernel=False` (or `PLASMACOLL_MCC_KERNEL=0`)
+Steps 3 and 4 run in one compiled kernel (`plasmacoll.kernels.mcc_collide`, C++ on the CPU and
+CUDA on the GPU) for the common case: tabulated cross sections (`CrossSection`) and processes of
+the kinds `elastic`, `excitation`, `backscatter` and ionization by the species itself, with any
+scattering model and energy sharing. The density and temperature profiles of the backgrounds are
+evaluated in Python, at the candidates only. `MonteCarloCollisions.kernel_plan` says whether a
+species takes the kernel; the others run the array operations. Both draw the same distributions;
+`use_kernel=False` (or `PLASMACOLL_MCC_KERNEL=0`)
 selects the array operations. `MCCDiagnostics.energy_change` reports the kinetic energy the
 collisions added (the collided markers, the products, minus the removed markers), so an energy
 budget need not sum over every marker.

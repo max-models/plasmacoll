@@ -92,6 +92,7 @@ void mcc_collide(
     Array1D<long long> candidates,
     Array2D<double> normals,
     Array2D<double> uniforms,
+    Array2D<double> density_factor,
     double nu_max,
     double dt,
     double mass,
@@ -145,7 +146,9 @@ void mcc_collide(
                 const double energy = 0.5 * lookup_mass(p) * pg * pg / ELEMENTARY_CHARGE;
                 const double sigma = mcc_sigma(energy, table_energy, table_sigma,
                                                table_start(p), table_length(p), threshold(p));
-                frequency[p] = density(p) * sigma * pg;
+                const double local = density_factor.shape[1] == 0
+                                         ? density(p) : density(p) * density_factor(b, c);
+                frequency[p] = local * sigma * pg;
                 total += frequency[p];
             }
             if (total > nu_max * (1.0 + 1.0e-9)) atomicAdd(&block_counts[num_processes + 1], 1ull);

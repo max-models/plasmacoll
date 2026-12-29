@@ -1,6 +1,7 @@
 """The number of no-time-counter candidate pairs of every cell, and the cell bounds.
 
-The Pyccel version (CPU) of the ``dsmc_count`` kernel; ``dsmc_count_cuda.cu`` next to
+The Pyccel version (CPU) of the ``dsmc_count`` kernel, run where the C++ one
+(``dsmc_count_cpp.cpp``) cannot be built; ``dsmc_count_cuda.cu`` next to
 this file is the CUDA version (GPU) and ``dsmc_count_numpy.py`` runs this file as plain
 Python, all with the same arguments. :func:`plasmacoll.dsmc.collide_intra` and
 :func:`plasmacoll.dsmc.collide_inter` call it.

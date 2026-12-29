@@ -1,4 +1,4 @@
-"""The DSMC kernels: Pyccel against NumPy, and the CUDA arithmetic on the CPU.
+"""The DSMC kernels: C++ and Pyccel against NumPy, and the CUDA arithmetic on the CPU.
 
 As for the Coulomb kernels (`test_coulomb_kernels`): the NumPy versions run the Pyccel
 source as Python, and the CUDA versions are compiled as C++ and run one thread (cell)
@@ -6,6 +6,8 @@ after the other.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 import cunumpy as xp
 import numpy as np
@@ -128,22 +130,27 @@ def _inter(case, counted, implementation):
     return va, vb, bound, collisions
 
 
+@pytest.mark.parametrize("version", ["cpp", "pyccel"])
 @pytest.mark.parametrize("same", [True, False])
-def test_compiled_dsmc_kernels_match_numpy(same):
+def test_compiled_dsmc_kernels_match_numpy(same, version):
     case = _case(1)
-    compiled, plain = _count(case, same, "pyccel"), _count(case, same, "numpy")
+    for kernel in (COUNT, INTRA, INTER):
+        host: Any = kernel.host_kernel
+        assert host.kernel.get(version) is not None
+    compiled, plain = _count(case, same, version), _count(case, same, "numpy")
     for name in compiled:
         np.testing.assert_allclose(compiled[name], plain[name], rtol=1e-13)
     collide = _intra if same else _inter
     for a, b in zip(
-        collide(case, compiled, "pyccel"), collide(case, compiled, "numpy"), strict=True
+        collide(case, compiled, version), collide(case, compiled, "numpy"), strict=True
     ):
         np.testing.assert_allclose(a, b, rtol=1e-13, atol=1e-13)
 
 
-def test_count_bounds_every_pair_of_a_cell():
+@pytest.mark.parametrize("version", ["cpp", "pyccel"])
+def test_count_bounds_every_pair_of_a_cell(version):
     case = _case(2)
-    counted = _count(case, True, "pyccel")
+    counted = _count(case, True, version)
     starts = case["start_a"]
     for cell, count in enumerate(COUNTS_A):
         part = slice(starts[cell], starts[cell + 1])
@@ -166,20 +173,21 @@ def test_count_bounds_every_pair_of_a_cell():
         assert counted["candidates"][cell] in (int(expected), int(expected) + 1)
 
 
+@pytest.mark.parametrize("version", ["cpp", "pyccel"])
 @pytest.mark.parametrize("same", [True, False])
-def test_dsmc_kernels_take_float32_markers(same):
+def test_dsmc_kernels_take_float32_markers(same, version):
     """float32 velocities and weights: the float64 step, rounded to float32."""
     single = _single(_case(4))
     markers = {key: single[key].astype(float) for key in ("va", "vb", "wa", "wb")}
     double = {**single, **markers}
-    counted, expected = (_count(case, same, "pyccel") for case in (single, double))
+    counted, expected = (_count(case, same, version) for case in (single, double))
     for name in counted:
         np.testing.assert_allclose(counted[name], expected[name], rtol=1e-13)
     collide = _intra if same else _inter
-    results = collide(single, counted, "pyccel")
+    results = collide(single, counted, version)
     assert results[0].dtype == np.float32
     assert int(results[-1].sum()) > 0
-    for got, want in zip(results, collide(double, expected, "pyccel"), strict=True):
+    for got, want in zip(results, collide(double, expected, version), strict=True):
         np.testing.assert_allclose(got, want, rtol=2e-6, atol=2e-6)
 
 

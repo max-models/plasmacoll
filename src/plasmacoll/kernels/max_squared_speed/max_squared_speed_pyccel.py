@@ -1,11 +1,12 @@
 """The largest squared speed of markers stored as three component rows.
 
 The Pyccel version (CPU) of the ``max_squared_speed`` kernel;
-``max_squared_speed_numpy.py`` is the NumPy version with the same arguments.
+``max_squared_speed_cpp.cpp`` is the C++ and ``max_squared_speed_numpy.py`` the NumPy
+version, with the same arguments.
 
 With OpenMP the markers are split into ``CHUNKS`` contiguous chunks, shared over the
 threads, each chunk finding the largest of its own (Pyccel has no ``reduction(max:
-...)``), and the largest of the chunks is returned: the Monte Carlo collisions take this
+...)``), and the largest of the chunks is the result: the Monte Carlo collisions take this
 bound every step, so it is a pass at the speed of the threads, not of one core. No
 import from ``pyccel``, so the module also imports where Pyccel is missing (Pyodide).
 """
@@ -46,8 +47,8 @@ def _chunk_max(vx: "S[:]", vy: "S[:]", vz: "S[:]", chunk: int, size: int) -> flo
     return largest
 
 
-def max_squared_speed(vx: "S[:]", vy: "S[:]", vz: "S[:]") -> float:
-    """Return ``max(vx^2 + vy^2 + vz^2)`` (0 for no markers)."""
+def max_squared_speed(vx: "S[:]", vy: "S[:]", vz: "S[:]", result: "float[:]") -> None:
+    """Write ``max(vx^2 + vy^2 + vz^2)`` (0 for no markers) to ``result[0]``."""
     num_markers = vx.shape[0]
     num_chunks = CHUNKS
     if num_markers < MIN_PARALLEL_MARKERS:
@@ -62,4 +63,4 @@ def max_squared_speed(vx: "S[:]", vy: "S[:]", vz: "S[:]") -> float:
     largest = 0.0
     for chunk in range(num_chunks):
         largest = partial[chunk] if partial[chunk] > largest else largest  # noqa: FURB136
-    return largest
+    result[0] = largest

@@ -1,6 +1,7 @@
 """The Landau-tensor sums of both species of a pair, each pair of markers once.
 
-The Pyccel version (CPU) of the ``landau_drift_pairs`` kernel;
+The Pyccel version (CPU) of the ``landau_drift_pairs`` kernel, run where the C++ one
+(``landau_drift_pairs_cpp.cpp``) cannot be built;
 ``landau_drift_pairs_numpy.py`` next to this file runs it as plain Python, with the
 same arguments. :mod:`plasmacoll.landau` calls it.
 """

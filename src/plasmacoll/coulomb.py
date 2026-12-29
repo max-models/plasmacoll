@@ -30,7 +30,7 @@ the ranks and the scattering parameter is scaled by the ratio of the global to t
 local densities, so the rates are those of the whole plasma.
 
 The pair kernels are ``plasmacoll.kernels.coulomb_collide_intra`` and
-``coulomb_collide_inter`` (Pyccel, NumPy and CUDA versions).
+``coulomb_collide_inter`` (C++, Pyccel, NumPy and CUDA versions).
 
 Example:
     >>> import numpy as np
@@ -70,6 +70,7 @@ from plasmacoll.constants import (
     PROTON_MASS,
     VACUUM_PERMITTIVITY,
 )
+from plasmacoll.kernels.cell_sums import kernel as _cell_sums_kernel
 from plasmacoll.kernels.coulomb_collide_inter import kernel as _inter_kernel
 from plasmacoll.kernels.coulomb_collide_intra import kernel as _intra_kernel
 from plasmacoll.mcc import make_rng
@@ -251,6 +252,52 @@ def relaxation_rate(
     )
 
 
+def _whole_rows(array: Array) -> Array:
+    """Return a view ``store[:, :n]`` of NumPy component rows as rows of the store's length.
+
+    The C++ kernels take contiguous arrays and step from row to row by the length of a
+    row: they get such a view without a copy, and read only the ``n`` markers of each row.
+    Any other array is returned as it is.
+    """
+    if (
+        not isinstance(array, np.ndarray)
+        or array.ndim != 2
+        or array.flags.c_contiguous
+        or array.strides[1] != array.itemsize
+    ):
+        return array
+    length, rest = divmod(array.strides[0], array.itemsize)
+    if rest or length < array.shape[1]:
+        return array
+    return np.lib.stride_tricks.as_strided(array, (array.shape[0], length))
+
+
+def _run(kernel: Any, outputs: list[Array], *args: Any) -> None:
+    """Call a kernel on ``args``, copying back the ``outputs`` it got as copies."""
+    convert = partial(xp.kernels.as_kernel_array, like=outputs[0], strided=True)
+    converted = [_whole_rows(arg) if hasattr(arg, "shape") else arg for arg in args]
+    given = [convert(arg) if hasattr(arg, "shape") else arg for arg in converted]
+    given = [
+        np.ascontiguousarray(arg) if isinstance(arg, np.ndarray) else arg
+        for arg in given
+    ]
+    kernel(*given)
+    for original, view, used in zip(args, converted, given, strict=True):
+        if any(original is out for out in outputs) and used is not view:
+            view[...] = used
+
+
+def _cell_sums(
+    cell_start: np.ndarray, velocities: np.ndarray, weights: np.ndarray, rows: int
+) -> np.ndarray:
+    """Return the ``rows`` moments per cell of the ``cell_sums`` kernel (NumPy markers)."""
+    sums = np.empty((rows, cell_start.shape[0] - 1))
+    if weights.dtype.kind != "f":
+        weights = weights.astype(float)
+    _run(_cell_sums_kernel, [sums], cell_start, velocities, weights, sums)
+    return sums
+
+
 @dataclass
 class CellMarkers:
     """The markers of one species sorted by cell, and their weight per cell.
@@ -310,11 +357,21 @@ class CellMarkers:
 
         Returns:
             The markers by cell.
+
+        Raises:
+            ValueError: If a key of NumPy markers is not a cell.
         """
-        counts = xp.bincount(keys, minlength=num_cells)
-        cell_start = xp.zeros(num_cells + 1, dtype=xp.int64)
-        cell_start[1:] = xp.cumsum(counts)
-        local_weight = xp.bincount(keys, weights=weights, minlength=num_cells)
+        if isinstance(velocities, np.ndarray):
+            if keys.shape[0] and not (keys[0] >= 0 and keys[-1] < num_cells):
+                raise ValueError(f"the cell keys must lie in 0 .. {num_cells - 1}")
+            cell_start = np.searchsorted(keys, np.arange(num_cells + 1))
+            cell_start = cell_start.astype(np.int64, copy=False)
+            local_weight = _cell_sums(cell_start, velocities, weights, 1)[0]
+        else:
+            counts = xp.bincount(keys, minlength=num_cells)
+            cell_start = xp.zeros(num_cells + 1, dtype=xp.int64)
+            cell_start[1:] = xp.cumsum(counts)
+            local_weight = xp.bincount(keys, weights=weights, minlength=num_cells)
         weight = local_weight
         if reduce is not None:
             weight = local_weight.copy()
@@ -345,22 +402,29 @@ class CellMarkers:
         if self._moments is None:
             keys, weights, velocities = self.keys, self.weights, self.velocities
             num_cells = self.num_cells
-            moments = xp.stack(
-                [
-                    self.local_weight,
-                    *(
+            if isinstance(velocities, np.ndarray):
+                moments = _cell_sums(
+                    self.cell_start, velocities, weights, velocities.shape[0] + 2
+                )
+            else:
+                moments = xp.stack(
+                    [
+                        self.local_weight,
+                        *(
+                            xp.bincount(
+                                keys,
+                                weights=weights * velocities[d],
+                                minlength=num_cells,
+                            )
+                            for d in range(velocities.shape[0])
+                        ),
                         xp.bincount(
-                            keys, weights=weights * velocities[d], minlength=num_cells
-                        )
-                        for d in range(velocities.shape[0])
-                    ),
-                    xp.bincount(
-                        keys,
-                        weights=weights * xp.sum(velocities * velocities, axis=0),
-                        minlength=num_cells,
-                    ),
-                ]
-            )
+                            keys,
+                            weights=weights * xp.sum(velocities * velocities, axis=0),
+                            minlength=num_cells,
+                        ),
+                    ]
+                )
             if self.reduce is not None:
                 self.reduce(moments)
             self._moments = moments
@@ -426,16 +490,6 @@ def _rank_scale(a: CellMarkers, b: CellMarkers) -> Array:
     local = a.local_weight * b.local_weight
     safe = xp.where(local > 0.0, local, 1.0)
     return xp.where(local > 0.0, xp.sqrt(a.weight * b.weight / safe), 0.0)
-
-
-def _run(kernel: Any, outputs: list[Array], *args: Any) -> None:
-    """Call a kernel on ``args``, copying back the ``outputs`` it got as copies."""
-    convert = partial(xp.kernels.as_kernel_array, like=outputs[0], strided=True)
-    converted = [convert(arg) if hasattr(arg, "shape") else arg for arg in args]
-    kernel(*converted)
-    for original, given in zip(args, converted, strict=True):
-        if any(original is out for out in outputs) and given is not original:
-            original[...] = given
 
 
 def _rng(rng: Any) -> Any:

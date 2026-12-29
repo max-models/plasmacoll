@@ -56,13 +56,17 @@ src/plasmacoll/
   _types.py, _profiling.py   Array alias; the "plasmacoll" profiling tag
   kernels/               compiled kernels, one folder each (see below)
     mcc_collide/           the MCC step: _cpp.cpp, _numpy.py, _cuda.cu
-    max_squared_speed/     speed bound reduction: _pyccel.py, _numpy.py (no CUDA)
-    coulomb_collide_intra/ Coulomb pairs within a species: _pyccel.py, _numpy.py, _cuda.cu
-    coulomb_collide_inter/ Coulomb pairs between species:  _pyccel.py, _numpy.py, _cuda.cu
+    max_squared_speed/     speed bound reduction: _cpp.cpp, _pyccel.py, _numpy.py (no CUDA)
+    coulomb_collide_intra/ Coulomb pairs within a species: _cpp.cpp, _pyccel.py, _numpy.py, _cuda.cu
+    coulomb_collide_inter/ Coulomb pairs between species:  _cpp.cpp, _pyccel.py, _numpy.py, _cuda.cu
     coulomb_pair.cuh       pair scattering shared by the two Coulomb CUDA kernels
-    dsmc_count/            NTC candidates and sigma-g bound per cell: _pyccel, _numpy, _cuda
-    dsmc_collide_intra/    DSMC pairs within a species:  _pyccel.py, _numpy.py, _cuda.cu
-    dsmc_collide_inter/    DSMC pairs between species:   _pyccel.py, _numpy.py, _cuda.cu
+    cell_sums/             weight and velocity moments per cell: _cpp.cpp, _numpy.py (no CUDA)
+    *.hpp                  shared by the C++ kernels: marker_rows (rows of a (3, N) array),
+                           scatter_pair, coulomb_pair, dsmc_pair, fast_math (inline exp and
+                           inverse root of the Landau sums)
+    dsmc_count/            NTC candidates and sigma-g bound per cell: _cpp, _pyccel, _numpy, _cuda
+    dsmc_collide_intra/    DSMC pairs within a species:  _cpp.cpp, _pyccel.py, _numpy.py, _cuda.cu
+    dsmc_collide_inter/    DSMC pairs between species:   _cpp.cpp, _pyccel.py, _numpy.py, _cuda.cu
     dsmc_pair.cuh          VSS pair scattering shared by the two DSMC CUDA kernels
   tests/unit/            pytest suite (test_<module>.py), data/lokib_reference.json
 tutorials/               01_getting_started ... 19_marker_reactions (.ipynb)
@@ -138,9 +142,9 @@ file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_ref
    array-operation path in `mcc.py` runs. Random numbers are drawn outside the kernels.
 7. **Kernels.** `kernels/__init__.py` makes `KERNEL_PACKAGE = cunumpy.kernels.KernelPackage(
    "plasmacoll")`; each folder's `__init__.py` does `kernel = KERNEL_PACKAGE.from_folder(
-   __name__)`. Calling `kernel(...)` runs CUDA on CuPy arrays, otherwise the Pyccel build
-   (compiled on first use, cached in `PLASMACOLL_KERNEL_CACHE`, default
-   `~/.cache/plasmacoll/kernels`; `PLASMACOLL_OPENMP=0` builds serial). The `_numpy.py`
+   __name__)`. Calling `kernel(...)` runs CUDA on CuPy arrays, otherwise the C++ build
+   (or the Pyccel one without a C++ compiler; compiled on first use, cached in `PLASMACOLL_KERNEL_CACHE`, default
+   `~/.cache/plasmacoll/kernels`; `PLASMACOLL_OPENMP=0` builds serial). Most `_numpy.py`
    files just import and run the Pyccel source as Python (for Pyodide and checks).
 8. **Coulomb.** Separate from the MCC operator: sort markers by cell, wrap with
    `CellMarkers.from_sorted`, call `collide_intra` / `collide_inter` (in place); they call

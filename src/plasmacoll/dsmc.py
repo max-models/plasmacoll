@@ -32,7 +32,7 @@ MPI ranks that share cells collide only their own markers; with ``reduce`` in
 weights (as `plasmacoll.coulomb`), so the rates are those of the whole gas.
 
 The kernels are ``plasmacoll.kernels.dsmc_count``, ``dsmc_collide_intra`` and
-``dsmc_collide_inter`` (Pyccel, NumPy and CUDA versions).
+``dsmc_collide_inter`` (C++, Pyccel, NumPy and CUDA versions).
 
 Example:
     >>> import numpy as np

@@ -1,6 +1,7 @@
 """DSMC collisions of the markers of two species, per cell.
 
-The Pyccel version (CPU) of the ``dsmc_collide_inter`` kernel;
+The Pyccel version (CPU) of the ``dsmc_collide_inter`` kernel, run where the C++ one
+(``dsmc_collide_inter_cpp.cpp``) cannot be built;
 ``dsmc_collide_inter_cuda.cu`` next to this file is the CUDA version (GPU) and
 ``dsmc_collide_inter_numpy.py`` runs this file as plain Python, all with the same
 arguments. :func:`plasmacoll.dsmc.collide_inter` calls it.
