@@ -840,6 +840,7 @@ def test_an_implicit_step_needs_two_evaluations(scheme):
 @pytest.mark.parametrize("inter", [False, True])
 def test_the_pair_kernels_step_as_the_per_marker_kernels(monkeypatch, inter):
     """Sharing the cells among the threads, each pair once: the same step to round-off."""
+    monkeypatch.setattr(landau, "_cell_by_cell", landau._implicit)
     results = []
     for cells_per_thread in (10**9, 0):
         monkeypatch.setattr(landau, "CELLS_PER_THREAD", cells_per_thread)

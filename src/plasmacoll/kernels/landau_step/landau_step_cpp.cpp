@@ -19,6 +19,9 @@ using plasmacoll::Vectors;
 using Array = std::vector<double>;
 
 constexpr double INFINITE = std::numeric_limits<double>::infinity();
+// Most pairs of a species in a cell whose Gaussians are kept between the density and the score
+// (4 MB, about 1000 markers): beyond the cache, evaluating them again is as fast.
+constexpr int64_t MAX_KEPT_PAIRS = 512 * 1024;
 
 struct Limits {
     double softening, tolerance, round_off, min_determinant;
@@ -53,10 +56,18 @@ public:
         weights.resize(static_cast<size_t>(size_));
         const size_t vectors = static_cast<size_t>(3 * size_);
         for (Array* array : {&score_, &scaled_, &drift_, &middle_, &current_, &image_, &raw_,
-                             &residual_, &last_residual_, &last_image_, &buffer_})
+                             &residual_, &last_residual_, &last_image_, &plain_score_, &scored_at_,
+                             &ended_at_})
             array->resize(vectors);
         density_.resize(weights.size());
         end_density_.resize(weights.size());
+        inverse_.resize(weights.size());
+        int64_t pairs = 0;
+        for (int s = 0; s < num_species_; ++s)
+            pairs = std::max(pairs, species_[s].count * (species_[s].count - 1) / 2);
+        keep_ = pairs <= MAX_KEPT_PAIRS;
+        if (keep_ && static_cast<int64_t>(kept_.size()) < pairs)
+            kept_.resize(static_cast<size_t>(pairs));
     }
 
     // Step from `start` to `end`; returns the last change of a step that did not converge.
@@ -64,8 +75,7 @@ public:
     double step(int64_t node, double dt, int64_t halvings, const Array& start, Array& end) {
         moments(start);
         start_density_.resize(weights.size());
-        densities(start, start_density_);
-        scores(start, start_density_);
+        scores(start, start_density_, false);
         move(dt, start, start, end);
         bool lost = false;
         for (const double value : end) lost |= !(std::abs(value) <= std::numeric_limits<double>::max());
@@ -120,28 +130,51 @@ private:
         }
     }
 
-    void densities(const Array& velocities, Array& density) {
-        for (int s = 0; s < num_species_; ++s) {
-            const Species& own = species_[s];
-            const double* const w = weights.data() + own.first;
-            double* const f = density.data() + own.first;
-            plasmacoll::cell_density(rows(velocities, own.first), w, own.count,
-                                     0.5 / (own.width * own.width), f, buffer_.data());
-            for (int64_t p = 0; p < own.count; ++p) {
-                const double value = f[p] - (1.0 - own.alpha) * w[p];
-                // a cell whose markers all have no weight: any density gives a score of 0
-                f[p] = value > 0.0 ? value : 1.0;
-            }
+    // Whether the velocities of a species are within the tolerance of `last`, where its sums were
+    // taken (now noted in `last` if not): then the sums hold. Cold ions settle iterations before
+    // the electrons they collide with. The drift is always evaluated, so momentum and energy do
+    // not depend on this.
+    bool settled(const Species& own, const Array& velocities, Array& last, bool known) const {
+        const double most = limits_.tolerance * own.width;
+        bool near = known;
+        for (int d = 0; near && d < 3; ++d)
+            for (int64_t p = d * size_ + own.first; near && p < d * size_ + own.first + own.count; ++p)
+                near = std::abs(velocities[p] - last[p]) <= most;
+        if (!near) copy(own, velocities, last);
+        return near;
+    }
+
+    void copy(const Species& own, const Array& from, Array& to) const {
+        for (int d = 0; d < 3; ++d)
+            std::copy_n(from.data() + d * size_ + own.first, own.count,
+                        to.data() + d * size_ + own.first);
+    }
+
+    void density(const Species& own, const Array& velocities, Array& out, double* kept) {
+        const double* const w = weights.data() + own.first;
+        double* const f = out.data() + own.first;
+        plasmacoll::cell_density(rows(velocities, own.first), w, own.count,
+                                 0.5 / (own.width * own.width), f, kept);
+        for (int64_t p = 0; p < own.count; ++p) {
+            const double value = f[p] - (1.0 - own.alpha) * w[p];
+            // a cell whose markers all have no weight: any density gives a score of 0
+            f[p] = value > 0.0 ? value : 1.0;
         }
     }
 
-    void scores(const Array& velocities, const Array& density) {
+    // The densities (to `out`) and scores at `velocities`; `known`: this step has taken some.
+    void scores(const Array& velocities, Array& out, bool known) {
         for (int s = 0; s < num_species_; ++s) {
             const Species& own = species_[s];
-            plasmacoll::cell_score(rows(velocities, own.first), weights.data() + own.first,
-                                   own.count, 0.5 / (own.width * own.width),
-                                   density.data() + own.first, rows(score_, own.first),
-                                   buffer_.data());
+            if (!settled(own, velocities, scored_at_, known)) {
+                double* const kept = keep_ ? kept_.data() : nullptr;
+                density(own, velocities, out, kept);
+                plasmacoll::cell_score(rows(velocities, own.first), weights.data() + own.first,
+                                       own.count, 0.5 / (own.width * own.width),
+                                       out.data() + own.first, rows(plain_score_, own.first),
+                                       inverse_.data(), kept);
+            }
+            copy(own, plain_score_, score_);
         }
     }
 
@@ -157,8 +190,7 @@ private:
         plasmacoll::cell_drift(rows(velocities, a.first), rows(scaled_, a.first),
                                weights.data() + a.first, a.count, rows(velocities, b.first),
                                rows(scaled_, b.first), weights.data() + b.first, b.count, delta2_,
-                               limits_.same, rows(drift_, a.first), rows(drift_, b.first),
-                               buffer_.data());
+                               limits_.same, rows(drift_, a.first), rows(drift_, b.first));
         for (int s = 0; s < num_species_; ++s) {
             const Species& own = species_[s];
             const double rate = dt / own.mass * coef_;
@@ -169,8 +201,10 @@ private:
     }
 
     // Gonzalez's correction of the scores at the middle of `start` and `end`.
-    void discrete_gradient(const Array& start, const Array& end) {
-        densities(end, end_density_);
+    void discrete_gradient(const Array& start, const Array& end, bool known) {
+        for (int s = 0; s < num_species_; ++s)
+            if (!settled(species_[s], end, ended_at_, known))
+                density(species_[s], end, end_density_, nullptr);
         const Vectors v0 = rows(start, 0), v1 = rows(end, 0), g = rows(score_, 0);
         double excess = 0.0, norm = 0.0;
         for (int64_t p = 0; p < size_; ++p) {
@@ -256,9 +290,8 @@ private:
         newest_ = -1;
         while (true) {
             for (size_t n = 0; n < middle_.size(); ++n) middle_[n] = 0.5 * (start[n] + current_[n]);
-            densities(middle_, density_);
-            scores(middle_, density_);
-            if (limits_.discrete_gradient) discrete_gradient(start, current_);
+            scores(middle_, density_, taken > 0);
+            if (limits_.discrete_gradient) discrete_gradient(start, current_, taken > 0);
             move(dt, start, middle_, end);
             taken += 1;
             for (size_t n = 0; n < raw_.size(); ++n) raw_[n] = end[n] - current_[n];
@@ -366,7 +399,10 @@ private:
     Species species_[2] = {};
     Moments moments_[2] = {};
     double coef_ = 0.0, delta2_ = 0.0;
-    Array start_density_, density_, end_density_, score_, scaled_, drift_, buffer_;
+    Array start_density_, density_, end_density_, score_, scaled_, drift_, inverse_, kept_;
+    // the scores before Gonzalez's correction, and the velocities of the last sums of each species
+    Array plain_score_, scored_at_, ended_at_;
+    bool keep_ = false;
     Array middle_, current_, image_, raw_, residual_, last_residual_, last_image_;
     // the history of the acceleration, a ring of `depth_` entries
     std::vector<Array> residuals_, images_, products_;

@@ -57,6 +57,8 @@ def _step(version, inter, dt=DT, change=None, dtype=float, **options) -> dict[st
         pytest.MonkeyPatch.context() as patch,
     ):
         warnings.simplefilter("always")
+        patch.setattr(landau, "_by_cell", lambda cells: True)
+        # the array operations of the NumPy version keep to the pair kernels
         patch.setattr(landau, "CELLS_PER_THREAD", 0)
         original = landau._cell_by_cell
         patch.setattr(
@@ -174,3 +176,23 @@ def test_the_step_takes_float32_markers_and_longer_rows(inter) -> None:
     ):
         np.testing.assert_array_equal(a, b)
         assert np.all(store[:, -5:] == 7.0)
+
+
+def test_the_step_of_more_markers_than_the_kept_gaussians() -> None:
+    """Above about 1000 markers in a cell the score evaluates its Gaussians again."""
+    ends = []
+    for by_cell in (True, False):
+        cells = _species(5, [1100, 20], ELECTRON_MASS, -E, 4.0)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(landau, "_by_cell", lambda cells, by_cell=by_cell: by_cell)
+            evaluations = landau.collide_intra(cells, DT, 4.0e-6, 10.0, width=WIDTHS[0])
+        ends.append((evaluations, cells.velocities))
+    assert ends[0][0] == ends[1][0]
+    np.testing.assert_allclose(ends[0][1], ends[1][1], rtol=0, atol=1e-8 * WIDTHS[0])
+
+
+def test_more_threads_than_cells_share_the_markers(monkeypatch) -> None:
+    cells = _species(1, [5, 5], ELECTRON_MASS, -E, 4.0)
+    for threads, by_cell in ((1, True), (4, True), (5, False)):
+        monkeypatch.setattr(landau, "_threads", lambda threads=threads: threads)
+        assert landau._by_cell(cells) == by_cell

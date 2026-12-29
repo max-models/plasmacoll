@@ -21,7 +21,7 @@ extern "C" void landau_score_pairs(
 #pragma omp for schedule(dynamic, 1)
         for (int64_t c = 0; c < cell_start_shape[0] - 1; ++c) {
             const int64_t first = cell_start[c], count = cell_start[c + 1] - first;
-            buffer.resize(static_cast<size_t>(3 * count));
+            buffer.resize(static_cast<size_t>(count));
             plasmacoll::cell_score(v.from(first), weights + first, count, inv_two_eps2[c],
                                    density + first, g.from(first), buffer.data());
         }

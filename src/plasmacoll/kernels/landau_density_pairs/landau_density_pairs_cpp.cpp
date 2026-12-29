@@ -5,7 +5,6 @@
 
 #include "plasmacoll/kernels/landau_cell.hpp"
 
-#include <vector>
 
 extern "C" void landau_density_pairs(
     int64_t* cell_start, const int64_t* cell_start_shape,
@@ -14,15 +13,10 @@ extern "C" void landau_density_pairs(
     double* inv_two_eps2, const int64_t*,
     double* density, const int64_t*) {
     const plasmacoll::Vectors v(velocities, velocities_shape);
-#pragma omp parallel
-    {
-        std::vector<double> buffer;
-#pragma omp for schedule(dynamic, 1)
-        for (int64_t c = 0; c < cell_start_shape[0] - 1; ++c) {
-            const int64_t first = cell_start[c], count = cell_start[c + 1] - first;
-            buffer.resize(static_cast<size_t>(count));
-            plasmacoll::cell_density(v.from(first), weights + first, count, inv_two_eps2[c],
-                                     density + first, buffer.data());
-        }
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int64_t c = 0; c < cell_start_shape[0] - 1; ++c) {
+        const int64_t first = cell_start[c], count = cell_start[c + 1] - first;
+        plasmacoll::cell_density(v.from(first), weights + first, count, inv_two_eps2[c],
+                                 density + first);
     }
 }

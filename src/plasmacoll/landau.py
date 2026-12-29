@@ -18,8 +18,11 @@ the symmetry of a pair the momentum, and ``Q >= 0`` makes the entropy grow, in e
 and for any marker weights. The softening ``delta`` (a tenth of the Gaussian width by
 default) bounds the pull between markers close in velocity, which would otherwise stiffen
 the implicit step; it changes the rates by less than 0.1 %. The pair sums are direct, O(N^2) per cell;
-on the CPU with at least `CELLS_PER_THREAD` cells per OpenMP thread, the threads share the
-cells, each pair is evaluated once and the whole implicit step of a cell is compiled, else one thread per marker
+on the CPU the whole implicit step of a cell is compiled, unless there are more than
+`THREADS_PER_CELL` OpenMP threads per cell: the threads share the cells, each pair is evaluated
+once, and the density and score of a species that has moved by less than the tolerance since they
+were taken are used again (cold ions settle before the electrons). The array operations evaluate
+each pair once with at least `CELLS_PER_THREAD` cells per thread, else one thread per marker
 evaluates every pair twice. The Landau kernels build with ``-O3 -ffast-math`` (a
 ``# cunumpy: flags`` line in their source): vectorised ``exp`` and sums,
 about 2 times faster again; ``PLASMACOLL_FLAGS=-march=native`` adds AVX for the machine at
@@ -48,7 +51,7 @@ The kernels are ``plasmacoll.kernels.landau_density``, ``landau_score`` and
 ``landau_density_pairs``, ``landau_score_pairs`` and ``landau_drift_pairs`` (C++, Pyccel and
 NumPy, the threads sharing the cells, each pair once; the drifts of both species of a
 pair from one evaluation). ``landau_step`` (C++ and NumPy) is the whole implicit step of a
-cell; without a C++ compiler, on the GPU, with fewer cells than above and with the
+cell; without a C++ compiler, on the GPU, with more threads per cell and with the
 ``"safeguarded"`` solver, the array operations of this module step all cells together.
 
 Example:
@@ -108,6 +111,7 @@ __all__ = [
     "SELF_FLOOR",
     "SELF_FRACTION",
     "SOFTENING",
+    "THREADS_PER_CELL",
     "bandwidth",
     "collide_inter",
     "collide_intra",
@@ -157,6 +161,10 @@ MIN_DETERMINANT = 0.1
 #: Cells per OpenMP thread from which the CPU kernels share the cells among the
 #: threads and evaluate each pair once, instead of one marker per thread.
 CELLS_PER_THREAD = 2
+
+#: The most OpenMP threads per cell with which the implicit step still runs cell by cell in the
+#: ``landau_step`` kernel; with more, the threads share the markers of a cell.
+THREADS_PER_CELL = 2
 
 #: Silverman's factor of the Gaussian width in three dimensions, ``(4 / 5)^(1 / 7)``.
 SILVERMAN = 0.8 ** (1.0 / 7.0)
@@ -1137,6 +1145,14 @@ def _implicit(
     return evaluations, change
 
 
+def _by_cell(cells: CellMarkers) -> bool:
+    """Return whether the threads share the cells of an implicit step (`_cell_by_cell`)."""
+    return (
+        isinstance(cells.velocities, np.ndarray)
+        and THREADS_PER_CELL * cells.num_cells >= _threads()
+    )
+
+
 def _cell_by_cell(
     species: Sequence[CellMarkers],
     pairs: Sequence[tuple[int, int]],
@@ -1217,7 +1233,7 @@ def _collide(
         raise ValueError("an implicit step needs max_iterations of at least 2")
     if any(cells.weights.shape[0] == 0 for cells in species):
         return 0  # nothing to collide with, e.g. on a rank without markers
-    compiled = scheme != "explicit" and solver == "original" and _pairwise(species[0])
+    compiled = scheme != "explicit" and solver == "original" and _by_cell(species[0])
     evaluations, change = (_cell_by_cell if compiled else _implicit)(
         species,
         pairs,

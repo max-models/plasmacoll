@@ -5,7 +5,6 @@
 
 #include "plasmacoll/kernels/landau_cell.hpp"
 
-#include <vector>
 
 extern "C" void landau_drift_pairs(
     int64_t* start_a, const int64_t* start_a_shape,
@@ -26,16 +25,11 @@ extern "C" void landau_drift_pairs(
     const Vectors da(drift_a, drift_a_shape);
     // the partners' drifts: of the same species when a and b are one
     const Vectors db = same != 0 ? da : Vectors(drift_b, drift_b_shape);
-#pragma omp parallel
-    {
-        std::vector<double> buffer;
-#pragma omp for schedule(dynamic, 1)
-        for (int64_t c = 0; c < start_a_shape[0] - 1; ++c) {
-            const int64_t a = start_a[c], b = start_b[c], count_b = start_b[c + 1] - b;
-            buffer.resize(static_cast<size_t>(3 * count_b));
-            plasmacoll::cell_drift(va.from(a), ga.from(a), weights_a + a, start_a[c + 1] - a,
-                                   vb.from(b), gb.from(b), weights_b + b, count_b, softening2[c],
-                                   same != 0, da.from(a), db.from(b), buffer.data());
-        }
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int64_t c = 0; c < start_a_shape[0] - 1; ++c) {
+        const int64_t a = start_a[c], b = start_b[c];
+        plasmacoll::cell_drift(va.from(a), ga.from(a), weights_a + a, start_a[c + 1] - a,
+                               vb.from(b), gb.from(b), weights_b + b, start_b[c + 1] - b,
+                               softening2[c], same != 0, da.from(a), db.from(b));
     }
 }
