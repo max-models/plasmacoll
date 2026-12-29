@@ -4,8 +4,8 @@ plasmacoll collides markers (positions, velocities and weights in NumPy or CuPy
 arrays, through `cunumpy`) with prescribed Maxwellian neutral backgrounds:
 elastic and backscatter collisions, excitation, ionization, attachment,
 detachment, charge transfer, dissociation and the charge changes of fast beams, with cross sections from tables,
-LXCat files or functions (process sets for argon and sputtered metals in
-`plasmacoll.argon` and `plasmacoll.metals`, caesium in hydrogen in `plasmacoll.caesium`;
+LXCat files or functions (process sets for argon, xenon and sputtered metals in
+`plasmacoll.argon`, `plasmacoll.xenon` and `plasmacoll.metals`, caesium in hydrogen in `plasmacoll.caesium`;
 the fusion cross sections and reactivities of Bosch and Hale in `plasmacoll.fusion`), and the Coulomb collisions between plasma species, binary in `plasmacoll.coulomb` and by a metriplectic Landau operator in `plasmacoll.landau`. It is the collision step of a particle-in-cell code,
 or with `ZeroDReactor` a homogeneous reactor (optionally in an electric
 field) for testing cross-section sets. `solve_eedf` solves the two-term
@@ -138,6 +138,11 @@ from plasmacoll.vibrational import (
     boltzmann_level_populations,
     estimate_electronegativity,
 )
+from plasmacoll.xenon import (
+    xenon_electron_processes,
+    xenon_ion_cross_sections,
+    xenon_ion_processes,
+)
 
 __version__ = "0.3.0"
 
@@ -240,4 +245,7 @@ __all__ = [
     "ScoreRecord",
     "Species",
     "species",
+    "xenon_electron_processes",
+    "xenon_ion_cross_sections",
+    "xenon_ion_processes",
 ]

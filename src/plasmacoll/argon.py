@@ -37,14 +37,15 @@ import numpy as np
 from methodcard import Rule, method
 from plasma_params.units import to_unit
 
+from plasmacoll._rare_gas import (
+    elastic_and_excitations,
+    ion_processes,
+    ionization_blocks,
+    lxcat_blocks,
+)
 from plasmacoll._types import PathLikeStr
 from plasmacoll.constants import ATOMIC_MASS
-from plasmacoll.cross_sections import (
-    CrossSection,
-    LXCatProcess,
-    elastic_from_lxcat,
-    read_lxcat,
-)
+from plasmacoll.cross_sections import CrossSection, LXCatProcess
 from plasmacoll.process import CollisionProcess
 
 __all__ = [
@@ -234,18 +235,6 @@ def argon_ion_cross_sections(
     }
 
 
-def _ion_tables_from_lxcat(
-    processes: Sequence[LXCatProcess], target: str
-) -> dict[str, CrossSection]:
-    tables = {}
-    for key, kind in (("isotropic", "ISOTROPIC"), ("backscatter", "BACKSCAT")):
-        matches = [p for p in processes if p.kind == kind and p.target == target]
-        if not matches:
-            raise KeyError(f"No LXCat {kind} block for target {target!r}")
-        tables[key] = matches[0].cross_section
-    return tables
-
-
 @method(
     equations={
         "momentum_transfer": r"Q_m = Q_i + 2Q_b",
@@ -291,37 +280,10 @@ def argon_ion_processes(
         KeyError: If a table is missing.
     """
     if cross_sections is None:
-        tables: Mapping[str, CrossSection] = argon_ion_cross_sections(revision)
-    elif isinstance(cross_sections, Mapping):
-        tables = cross_sections
-    else:
-        processes = (
-            cross_sections
-            if isinstance(cross_sections, Sequence)
-            and not isinstance(cross_sections, str)
-            else read_lxcat(cross_sections)
-        )
-        tables = _ion_tables_from_lxcat(processes, background)
-    missing = {"isotropic", "backscatter"} - set(tables)
-    if missing:
-        raise KeyError(f"Missing cross sections for {sorted(missing)}")
-    return [
-        CollisionProcess(
-            kind="elastic",
-            background=background,
-            cross_section=tables["isotropic"],
-            name="ar_ion_isotropic",
-            energy_frame="center_of_mass",
-        ),
-        CollisionProcess(
-            kind="backscatter",
-            background=background,
-            cross_section=tables["backscatter"],
-            name="ar_ion_backscatter",
-            energy_frame="center_of_mass",
-            products={} if neutral is None else {"neutral": neutral},
-        ),
-    ]
+        cross_sections = argon_ion_cross_sections(revision)
+    return ion_processes(
+        cross_sections, background=background, neutral=neutral, prefix="ar_ion"
+    )
 
 
 def argon_electron_processes(
@@ -359,35 +321,9 @@ def argon_electron_processes(
     Raises:
         KeyError: If the set has no momentum-transfer or no ionization block.
     """
-    processes = (
-        lxcat
-        if isinstance(lxcat, Sequence) and not isinstance(lxcat, str)
-        else read_lxcat(lxcat)
-    )
-    selected = [p for p in processes if p.target == target]
-    result = [
-        CollisionProcess(
-            kind="elastic",
-            background=background,
-            cross_section=elastic_from_lxcat(selected, target=target),
-            name="elastic",
-            energy_frame="lab",
-        )
-    ]
-    excitations = [p for p in selected if p.kind == "EXCITATION"]
-    ionizations = [p for p in selected if p.kind == "IONIZATION"]
-    if not ionizations:
-        raise KeyError(f"No LXCat IONIZATION block for target {target!r}")
-    for number, process in enumerate(excitations):
-        result.append(
-            CollisionProcess(
-                kind="excitation",
-                background=background,
-                cross_section=process.cross_section,
-                name=f"excitation_{number}:{process.product or process.threshold}",
-                energy_frame="lab",
-            )
-        )
+    selected = lxcat_blocks(lxcat, target)
+    result = elastic_and_excitations(selected, background=background, target=target)
+    ionizations = ionization_blocks(selected, target)
     for number, process in enumerate(ionizations):
         result.append(
             CollisionProcess(

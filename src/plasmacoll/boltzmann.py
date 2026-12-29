@@ -358,16 +358,23 @@ def _sharing_kernel(
 ) -> np.ndarray:
     """Return the expected number of electrons per cell after an ionization.
 
-    ``residual`` is the energy ``eps - eps_iz`` the two electrons share, at
-    each node; the result has one row per cell and one column per node.
+    ``residual`` is the energy ``eps - eps_iz`` the electrons share, at each
+    node; the result has one row per cell and one column per node. The ``q``
+    released electrons each get ``1 / q`` of the secondary energy ``E_s``, so one
+    of them lies below ``E`` where ``E_s < q E``.
     """
     low = edges[:-1, None]
     high = edges[1:, None]
     share = residual[None, :]
+    released = float(process.electrons)
     if process.energy_sharing == "uniform":
-        # both electrons uniform on [0, residual]
-        covered = np.clip(high, 0.0, share) - np.clip(low, 0.0, share)
-        return 2.0 * covered / share
+        # the primary and the secondary energy uniform on [0, residual]
+        def covered(factor: float) -> np.ndarray:
+            return np.clip(factor * high, 0.0, share) - np.clip(
+                factor * low, 0.0, share
+            )
+
+        return (covered(1.0) + released * covered(released)) / share
     # Opal-Peterson-Beaty: the secondary on [0, residual / 2] with the density
     # 1 / (1 + (E_s / w)^2), the primary takes the rest
     width = float(process.sharing_energy or 0.0)
@@ -378,8 +385,7 @@ def _sharing_kernel(
         return np.arctan(np.clip(energy, 0.0, half) / width) / norm
 
     return (
-        secondary(high)
-        - secondary(low)
+        released * (secondary(released * high) - secondary(released * low))
         + secondary(share - low)
         - secondary(share - high)
     )
@@ -394,7 +400,7 @@ def _channel(process: CollisionProcess, fraction: float, edges: np.ndarray) -> _
     if process.kind in _EXCITATION:
         breaks = np.concatenate([breaks, edges + loss])
     elif process.kind in _IONIZATION and process.energy_sharing == "equal":
-        breaks = np.concatenate([breaks, 2.0 * edges + loss])
+        breaks = np.concatenate([breaks, (process.electrons + 1.0) * edges + loss])
     low = max(threshold, loss)
     nodes, weights, middle = (
         _quadrature(breaks, low, edges[-1])
@@ -418,8 +424,9 @@ def _channel(process: CollisionProcess, fraction: float, edges: np.ndarray) -> _
         channel.multiplicity = 1.0
     elif process.kind in _IONIZATION:
         if process.energy_sharing == "equal":
-            channel.target = _cell_of(edges, 0.5 * (middle - loss))
-            channel.multiplicity = 2.0
+            outgoing = process.electrons + 1.0
+            channel.target = _cell_of(edges, (middle - loss) / outgoing)
+            channel.multiplicity = outgoing
         else:
             channel.kernel = _sharing_kernel(process, nodes - loss, edges)
     return channel
@@ -612,7 +619,7 @@ def _moments(
         if channel.loss < 0.0:
             continue
         if channel.process.kind in _IONIZATION:
-            net += channel.fraction * rate
+            net += channel.process.electrons * channel.fraction * rate
         elif channel.process.kind in _ATTACHMENT:
             net -= channel.fraction * rate
     sigma_tilde = problem.sigma_m
@@ -925,7 +932,7 @@ def _reid_problem() -> ConvergenceProblem:
     assumptions=(
         r"two-term expansion in a uniform DC field; $x_j$ the mole fractions from the mixture's densities; $kT$ the density-weighted gas temperature unless given",
         r"a state's fraction is its population $p$ times the fraction of its gas, its mass that of the gas",
-        r"excitation and dissociation move electrons down by $\Delta E$ (into the cell of $\varepsilon - \Delta E$), superelastic collisions up (into the cell of $\varepsilon + \Delta E$, only from $\varepsilon + \Delta E$ below the grid end, with $\varepsilon\sigma^\mathrm{sup}$ evaluated from $\sigma_j$ so that it stays finite at $\varepsilon = 0$); ionization replaces one electron by two sharing $\varepsilon - \Delta E$ (equal: the cell of $(\varepsilon - \Delta E)/2$, twice; uniform and Opal: the kernel $K$, whose columns sum to 2); attachment removes them: the columns of the operator sum to zero, so particles are conserved exactly",
+        r"excitation and dissociation move electrons down by $\Delta E$ (into the cell of $\varepsilon - \Delta E$), superelastic collisions up (into the cell of $\varepsilon + \Delta E$, only from $\varepsilon + \Delta E$ below the grid end, with $\varepsilon\sigma^\mathrm{sup}$ evaluated from $\sigma_j$ so that it stays finite at $\varepsilon = 0$); ionization replaces one electron by two sharing $\varepsilon - \Delta E$ (equal: the cell of $(\varepsilon - \Delta E)/2$, twice; uniform and Opal: the kernel $K$, whose columns sum to 2), or by $q + 1$ when it releases $q$ = `electrons` (equal: the cell of $(\varepsilon - \Delta E)/(q + 1)$; otherwise the $q$ released ones at $E_s/q$ each), which counts $q$ times in $\bar\nu$; attachment removes them: the columns of the operator sum to zero, so particles are conserved exactly",
         r"uniform grid of $N$ = `num_cells` (200) cells, $F_k$ at the centres; $B(z) = 1 - z/2$ for $|z| < 10^{-10}$, $D$ floored at $10^{-300}$; no flux through $\varepsilon = 0$ and the grid end",
         r"collision integrals by 3-point Gauss-Legendre on the sub-intervals between the edges, table energies, threshold and the edges shifted by $\Delta E$ (by $-\Delta E$ for superelastic, $2\varepsilon + \Delta E$ for equal sharing); $s_k$ the harmonic mean (van Leer) of the one-sided differences of $\ln\max(F, 10^{-300})$, zero at an extremum, clipped to $\pm 50/h$",
         r"spatial growth: the gradient term split half and half to the cells next to each edge, the $(\alpha/N)^2$ term diagonal",

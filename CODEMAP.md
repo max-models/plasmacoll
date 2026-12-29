@@ -32,6 +32,8 @@ src/plasmacoll/
                          (written by scripts/make_species_data.py)
   -- process sets and fits --
   argon.py               e + Ar from a user LXCat file; Phelps Ar+ + Ar fits
+  xenon.py               e + Xe from a user LXCat file, with double ionization; Xe+ + Xe fits (Szabo 2001)
+  _rare_gas.py           what argon.py and xenon.py share: the processes of LXCat blocks
   metals.py              Lotz ionization for Cu, Ti and their ions; metal_collision_set
                          (Cu: excitation, elastic, VHS in Ar, Penning, charge exchange)
   janev.py               Janev-Reiter-Samm (2003) H2 / H- fits (JANEV_FITS)
@@ -51,7 +53,7 @@ src/plasmacoll/
                          ReflectionYield
   sputtering.py          sputtered-atom energies (Thompson) and directions: SputterEmission
   catalogue.py           representative cross sections for quick estimates (not evaluated)
-  testing.py             fake LXCat files for wiring tests (fake_argon_set)
+  testing.py             fake LXCat files for wiring tests (fake_argon_set, fake_xenon_set)
   fake_data.py           fabricated H2 DA level cross sections (always warn)
   _types.py, _profiling.py   Array alias; the "plasmacoll" profiling tag
   kernels/               compiled kernels, one folder each (see below)
@@ -115,7 +117,8 @@ file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_ref
    .cross_section()`, `ELASTIC_FITS`, `lotz_cross_section`, ...).
 2. **Processes.** Wrap each in a `CollisionProcess(kind, background, cross_section, ...)`
    with its product species by role. Ready-made sets return lists or dicts of processes:
-   `argon_electron_processes`, `argon_ion_processes`, `hydrogen_atom_processes`,
+   `argon_electron_processes`, `argon_ion_processes`, `xenon_electron_processes`,
+   `xenon_ion_processes`, `hydrogen_atom_processes`,
    `proton_hydrogen_processes`, `caesium_collisions`, `stripping_processes`,
    `BeamGasReactions.processes`.
 3. **Gases.** One `NeutralBackground` per gas, referenced by name from the processes.

@@ -30,6 +30,7 @@ export default defineDocs({
 			'plasmacoll.surfaces': 'Surface yields',
 			'plasmacoll.sputtering': 'Sputtered atoms',
 			'plasmacoll.argon': 'Argon',
+			'plasmacoll.xenon': 'Xenon',
 			'plasmacoll.metals': 'Metals',
 			'plasmacoll.caesium': 'Caesium',
 			'plasmacoll.fusion': 'Fusion reactions',

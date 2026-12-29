@@ -270,6 +270,15 @@ tables as input. See [negative-ion sources](/plasmacoll/guides/negative-ion-sour
 `plasmacoll.argon_electron_processes(lxcat_file)` turns a downloaded LXCat argon set into elastic,
 excitation and ionization processes, and `plasmacoll.argon_ion_processes()` returns Phelps'
 isotropic and backscatter Ar⁺ + Ar processes. See [argon and metals](/plasmacoll/guides/argon-and-metals/).
+`xenon_electron_processes` and `xenon_ion_processes` do the same for [xenon](/plasmacoll/guides/xenon/).
+
+## Double ionization
+
+`electrons=2` makes an electron-impact ionization release two electrons, $e + A \to 3e + A^{2+}$. Each
+is a marker of its own, and they split the secondary energy of `energy_sharing` equally; with
+`"equal"` all three outgoing electrons have the same energy. This split is a model, not data.
+`solve_eedf` uses the same rule. The compiled kernel does not cover it, so a species with such a
+process is collided with the slower array operations.
 
 ## Charge changes of a fast beam
 

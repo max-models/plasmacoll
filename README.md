@@ -32,9 +32,10 @@ optionally in an electric field, for testing cross-section sets.
   population-weighted mixtures of level-resolved tables, e.g. H₂(v)
   dissociative attachment. Rudd’s energy distribution of the secondary
   electrons of ionization by fast ions, with its H₂ parameters.
-- **Argon and metals:** electron-argon processes from a downloaded LXCat
-  set, Phelps’ Ar⁺ + Ar fits, and Lotz ionization cross sections for
-  sputtered Cu and Ti atoms and ions.
+- **Argon, xenon and metals:** electron processes from a downloaded
+  LXCat set, with double ionization of xenon, Ar⁺ + Ar and Xe⁺ + Xe
+  fits, and Lotz ionization cross sections for sputtered Cu and Ti atoms
+  and ions.
 - **Plain arrays:** markers are positions, velocities and weights. Any
   particle container with those plugs in, and
   [cunumpy](https://pypi.org/project/cunumpy/) runs the same code on CPU

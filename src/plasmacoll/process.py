@@ -153,6 +153,7 @@ SUPERELASTIC_FLOOR = 1e-3
         "backscatter": r"\mathbf v' = \mathbf V - \frac{M}{m + M}\,\mathbf g \qquad (= \mathbf w \text{ for } m = M)",
         "electron_impact_ionization": r"E_r = \max\big(\tfrac12 m_e g^2 - e\,\Delta E,\ 0\big), \qquad \mathbf v_p = \mathbf w + \sqrt{\frac{2(1 - f)E_r}{m_e}}\,\hat{\boldsymbol\Omega}_p, \qquad \mathbf v_s = \mathbf w + \sqrt{\frac{2fE_r}{m_e}}\,\hat{\boldsymbol\Omega}_s",
         "energy_sharing": r"f = \tfrac12 \ (\text{equal}), \qquad f = R \ (\text{uniform}), \qquad f = \frac{E_s}{E_r}, \ E_s = w\tan\Big(R\arctan\frac{E_r}{2w}\Big) \ (\text{Opal}, \ p(E_s) \propto \frac{1}{1 + (E_s/w)^2} \text{ on } [0, E_r/2])",
+        "multiple_ionization": r"e + A \to (q + 1)\,e + A^{q+}: \quad \mathbf v_{s,k} = \mathbf w + \sqrt{\frac{2fE_r}{q\,m_e}}\,\hat{\boldsymbol\Omega}_k, \ k = 1 \dots q, \qquad f = \frac{q}{q + 1} \ (\text{equal})",
         "rudd": r"E_s = \min(W, E_r), \ W \sim \frac{d\sigma}{dW}\Big(T = \tfrac12 m_e g^2\Big), \quad \mathbf v_e = \mathbf w + \sqrt{\frac{2E_s}{m_e}}\,\hat{\boldsymbol\Omega}_\mathrm{iso} \quad \text{(ion impact)}",
         "ion_impact_ionization": r"E_r = \max\big(\tfrac12\mu g^2 - e\,\Delta E,\ 0\big), \quad \mathbf g' = \sqrt{\frac{2(1 - f)E_r}{\mu}}\,\hat{\mathbf g}, \quad \mathbf v' = \mathbf V + \frac{M}{m + M}\mathbf g', \quad \mathbf v_{B^+} = \mathbf V - \frac{m}{m + M}\mathbf g', \quad \mathbf v_e = \mathbf V + \sqrt{\frac{2fE_r}{m_e}}\,\hat{\boldsymbol\Omega}_\mathrm{iso}",
         "detachment": r"E_e = \max\big(\tfrac12\mu g^2 - e\,\Delta E,\ 0\big), \qquad \mathbf v_e = \mathbf V + \sqrt{\frac{2E_e}{m_e}}\,\hat{\boldsymbol\Omega}_\mathrm{iso}",
@@ -167,6 +168,7 @@ SUPERELASTIC_FLOOR = 1e-3
         r"recombination: the electron is removed, an optional `neutral` made at $\mathbf w$; dissociative recombination shares $\tfrac12\mu g^2$ + `energy_release` between two fragments back to back about the centre of mass of the electron and the ion, isotropic, keeping their momentum and energy; three-body recombination runs at $n_b f_b\,n_3 f_3\,\sigma g$ ($\sigma$ in m$^5$) and drops the third body's energy",
         r"superelastic: the inverse of an excitation with an `upper_state` (Klein and Rosseland), on that background; the relative energy grows by $\Delta E$; below $E_f$ = `SUPERELASTIC_FLOOR` $\Delta E$ the cross section is held at $\sigma_s(E_f)$, as $\sigma_s g \propto E^{-1/2}$ has no bound; for a Maxwellian at $T_e$ that lowers the rate by about $E_f/(2T_e)$",
         r"electron-impact ionization (the incident species is the product electron): exact in the neutral's frame, the ion recoil $O(m_e/M)$ dropped; ion and fragment start at $\mathbf w$",
+        r"multiple ionization ($q$ = `electrons` > 1), a model without data behind it: the released electrons take equal parts of the secondary energy that single ionization would sample, each in its own direction of the `scattering` model",
         r"ion-impact ionization: energy and momentum up to the electron's momentum, $O(\sqrt{m_e/M})$; the ions keep $\hat{\mathbf g}$, the electron is isotropic, `scattering` is not used",
         r"`rudd` sharing: $W$ from `secondaries` (`RuddIonization.differential`) at the relative speed, cut at $E_r$, and the electron about $\mathbf w$, the frame of the measured spectrum, instead of about $\mathbf V$",
         r"attachment and dissociative attachment remove the electron and create the negative ion (and fragment) at $\mathbf w$; charge transfer removes the incident, with an optional ion at $\mathbf w$ and neutral at $\mathbf v$",
@@ -254,6 +256,11 @@ class CollisionProcess:
             out of ``boost`` (see `plasmacoll.mcc.MonteCarloCollisions`).
             The expectations are unchanged; a rare product species gets
             ``boost`` times the markers. Only for processes with products.
+        electrons: For ``ionization`` by electron impact, the number of electrons
+            the neutral releases, the charge of the ``ion``: 2 for double
+            ionization, ``e + A -> 3e + A++``. They share the secondary energy of
+            ``energy_sharing`` equally, and ``"equal"`` gives all the outgoing
+            electrons the same energy.
     """
 
     kind: str
@@ -273,6 +280,7 @@ class CollisionProcess:
     third_body: str | None = None
     boost: float = 1.0
     secondaries: RuddIonization | None = None
+    electrons: int = 1
 
     def __post_init__(self) -> None:
         """Convert the energies and validate the process definition."""
@@ -357,6 +365,16 @@ class CollisionProcess:
             raise ValueError("statistical_weight_ratio must be finite and > 0")
         if not self.boost >= 1.0:
             raise ValueError("boost must be >= 1")
+        if int(self.electrons) != self.electrons or self.electrons < 1:
+            raise ValueError("electrons must be a whole number >= 1")
+        object.__setattr__(self, "electrons", int(self.electrons))
+        if self.electrons > 1 and (
+            self.kind != "ionization" or self.energy_sharing == "rudd"
+        ):
+            raise ValueError(
+                "electrons > 1 is only for ionization by electron impact, "
+                'without energy_sharing="rudd"'
+            )
         if self.boost > 1.0 and not self.products:
             raise ValueError(
                 "boost > 1 (forced collisions) needs a process with products"

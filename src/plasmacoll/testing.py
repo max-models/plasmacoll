@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
-__all__ = ["fake_argon_set", "lxcat_block"]
+__all__ = ["fake_argon_set", "fake_xenon_set", "lxcat_block"]
 
 
 def lxcat_block(
@@ -79,6 +79,54 @@ def fake_argon_set(
             "E + Ar -> E + E + Ar+, Ionization (FAKE)",
             [(15.8, 0.0), (100.0, 2.0e-20), (1000.0, 2.0e-20)],
         )
+    )
+    path = Path(directory) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def fake_xenon_set(
+    directory: Path,
+    name: Path | str = Path("data") / "Xe_biagi.txt",
+    *,
+    double_ionization: bool = True,
+) -> Path:
+    """Write a FAKE electron-xenon set (elastic, two excitations, ionization).
+
+    Not physical data: cross sections of ``2e-19``, ``1e-20``, ``1e-20``, ``4e-20``
+    and ``4e-21`` m^2 above the thresholds 0, 8.3, 9.4, 12.13 and 33.1 eV.
+
+    Args:
+        directory: The directory to write into.
+        name: The file name, relative to ``directory`` (parents are created).
+        double_ionization: Whether the set has the block of ``Xe^++``.
+
+    Returns:
+        The file written, ``directory / name``.
+    """
+    levels = [
+        ("EXCITATION", "Xe*(8.3eV)", 8.3, 1.0e-20),
+        ("EXCITATION", "Xe*(9.4eV)", 9.4, 1.0e-20),
+        ("IONIZATION", "Xe^+", 12.13, 4.0e-20),
+    ]
+    if double_ionization:
+        levels.append(("IONIZATION", "Xe^++", 33.1, 4.0e-21))
+    text = lxcat_block(
+        "ELASTIC",
+        "Xe",
+        4.18e-6,
+        "E + Xe -> E + Xe, Elastic (FAKE)",
+        [(0.0, 2.0e-19), (1000.0, 2.0e-19)],
+    ) + "".join(
+        lxcat_block(
+            kind,
+            f"Xe -> {product}",
+            threshold,
+            f"E + Xe -> {product}, {kind.capitalize()} (FAKE)",
+            [(threshold, 0.0), (2.0 * threshold, sigma), (1000.0, sigma)],
+        )
+        for kind, product, threshold, sigma in levels
     )
     path = Path(directory) / name
     path.parent.mkdir(parents=True, exist_ok=True)

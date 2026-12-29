@@ -16,6 +16,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   operations instead of overrunning the kernel's counters.
 
 ### Added
+- `plasmacoll.xenon`: `xenon_electron_processes` builds the electron-xenon processes of a downloaded
+  LXCat set, the charge of each ion read from its block, and `xenon_ion_processes` the elastic
+  scattering and charge exchange of Xe+ in xenon from the fits quoted by Szabo (MIT, 2001).
+  `plasmacoll.testing.fake_xenon_set` writes a fake set for tests.
+- `CollisionProcess(..., electrons=2)`: double (or higher) ionization by electron impact,
+  `e + A -> 3e + A++`, in `MonteCarloCollisions` and `solve_eedf`. The compiled kernel does not
+  cover it: such a species is collided with the array operations.
 - `plasmacoll.atomic_hydrogen`: H(2s) and H(2p) on their own. Electron excitation from 1s
   (`subshell_excitation_fit`), ionization (`subshell_ionization_fit`) and the mixing 2s -> 2p by
   electrons (`electron_mixing_fit`) and protons (`proton_mixing_cross_section`). Eq. (8) of the

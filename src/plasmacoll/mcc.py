@@ -35,6 +35,9 @@ process's ``scattering`` model about the incident direction:
     and the incident ion keeps its direction with the remaining energy. With
     ``energy_sharing="rudd"`` the electron's energy comes from Rudd's spectrum
     at the relative speed and it is emitted about the neutral's velocity.
+    ``electrons=2`` is double ionization by electron impact, ``e + A -> 3e + A++``:
+    the released electrons, a marker each, split the secondary energy equally.
+    The compiled kernel does not cover it: the species takes the array operations.
 ``attachment``, ``dissociative_attachment``
     ``e + A -> A-``. The electron is removed and a negative ion (and fragment)
     is created with the neutral's velocity.
@@ -435,12 +438,16 @@ def _scattered(rng: Any, model: str, energy_ev: Array, incident: Array) -> Array
 
 
 def _secondary_fraction(
-    rng: Any, energy_sharing: str, sharing_energy: float | None, residual: Array
+    rng: Any,
+    energy_sharing: str,
+    sharing_energy: float | None,
+    residual: Array,
+    electrons: int = 1,
 ) -> Array:
-    """Return the fraction of the residual energy (J) the secondary electron gets."""
+    """Return the fraction of the residual energy (J) the released electrons get."""
     num = int(residual.shape[0])
     if energy_sharing == "equal":
-        return xp.full(num, 0.5)
+        return xp.full(num, electrons / (electrons + 1.0))
     if energy_sharing == "uniform":
         return rng.random(num)
     # Opal-Peterson-Beaty: the secondary energy E_s in [0, residual / 2] has
@@ -467,12 +474,15 @@ def _ionization_velocities(
     fraction: Any,
     directions: Any,
     secondaries: Any = None,
+    electrons: int = 1,
 ) -> tuple[Array, Array, Array]:
     """The velocities ``(N, 3)`` of the incident, the ion and the electron after ionization.
 
     Electron impact (``e + A -> 2e + A+``): the two electrons share ``E - E_iz``
     (``fraction`` of it to the secondary) about the neutral's velocity, in the
     ``directions`` of their energies (eV); the ion starts at the neutral's velocity.
+    With ``electrons`` > 1 that many are released, with equal parts of the
+    secondary energy: ``(electrons * N, 3)`` velocities, one block after the other.
     Ion impact (``A+ + B -> A+ + B+ + e``): the electron takes its share of
     ``E_cm - E_iz`` isotropically from the centre of mass; the incident and the
     ion separate along the incident direction with the rest. With ``secondaries``
@@ -484,13 +494,17 @@ def _ionization_velocities(
         residual = xp.clip(0.5 * mass * speed**2 - loss, 0.0, None)
         share = fraction(residual)
         primary_energy = (1.0 - share) * residual
-        secondary_energy = share * residual
+        secondary_energy = share * residual / electrons
         incident = neutral_velocities + xp.sqrt(2.0 * primary_energy / mass)[
             :, None
         ] * directions(primary_energy / ELEMENTARY_CHARGE)
-        electron = neutral_velocities + xp.sqrt(2.0 * secondary_energy / electron_mass)[
-            :, None
-        ] * directions(secondary_energy / ELEMENTARY_CHARGE)
+        secondary_speed = xp.sqrt(2.0 * secondary_energy / electron_mass)[:, None]
+        released = [
+            neutral_velocities
+            + secondary_speed * directions(secondary_energy / ELEMENTARY_CHARGE)
+            for _ in range(electrons)
+        ]
+        electron = released[0] if electrons == 1 else xp.concatenate(released)
         return incident, xp.array(neutral_velocities, copy=True), electron
     total_mass = mass + neutral_mass
     reduced_mass = mass * neutral_mass / total_mass
@@ -851,6 +865,11 @@ class MonteCarloCollisions:
                         f'Process {process.name!r}: energy_sharing="rudd" is for '
                         "ion impact, not electron impact"
                     )
+                if process.electrons > 1 and process.products["electron"] != species:
+                    raise ValueError(
+                        f"Process {process.name!r}: electrons > 1 is for electron "
+                        "impact, not ion impact"
+                    )
         if bound_safety < 1.0:
             raise ValueError("bound_safety must be >= 1")
         if not 0.0 < max_collision_probability <= 1.0:
@@ -1072,9 +1091,13 @@ class MonteCarloCollisions:
         return self._bound_safety * bound
 
     def _secondary_fraction(self, process: CollisionProcess, residual: Array) -> Array:
-        """Return the fraction of the residual energy (J) the secondary electron gets."""
+        """Return the fraction of the residual energy (J) the released electrons get."""
         return _secondary_fraction(
-            self._rng, process.energy_sharing, process.sharing_energy, residual
+            self._rng,
+            process.energy_sharing,
+            process.sharing_energy,
+            residual,
+            process.electrons,
         )
 
     # ------------------------------------------------------------------ #
@@ -1251,10 +1274,12 @@ class MonteCarloCollisions:
                 fraction=lambda residual: self._secondary_fraction(process, residual),
                 directions=directions,
                 secondaries=process.secondaries,
+                electrons=process.electrons,
             )
             velocities[marker_indices] = incident
             if electron_impact:
-                add_product("electron", electron)
+                for k in range(process.electrons):
+                    add_product("electron", electron[k * num : (k + 1) * num])
                 add_product("ion", ion)
             else:
                 add_product("ion", ion)
@@ -2378,6 +2403,8 @@ class _KernelPlan:
             ):
                 return None
             if process.kind == "ionization":
+                if process.electrons != 1:
+                    return None
                 if set(process.products) != {"electron", "ion"}:
                     return None
                 if process.products["electron"] != species:
