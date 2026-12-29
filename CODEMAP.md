@@ -35,7 +35,7 @@ src/plasmacoll/
   metals.py              Lotz ionization for Cu, Ti and their ions; metal_collision_set
                          (Cu: excitation, elastic, VHS in Ar, Penning, charge exchange)
   janev.py               Janev-Reiter-Samm (2003) H2 / H- fits (JANEV_FITS)
-  atomic_hydrogen.py     e + H(n) excitation/ionization (Janev; Johnson 1972)
+  atomic_hydrogen.py     e + H(n) excitation/ionization (Janev; Johnson 1972), 2s and 2p, 2s-2p mixing
   hydrogen_elastic.py    Park et al. (2022) elastic e + H, e + H2 (ELASTIC_FITS)
   hydrogen.py            H+ + H/H2 process definitions (tables supplied by the user)
   charge_exchange.py     H+ + H(1s) charge exchange (Janev-Smith fit)

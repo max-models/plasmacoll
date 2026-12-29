@@ -16,6 +16,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   operations instead of overrunning the kernel's counters.
 
 ### Added
+- `plasmacoll.atomic_hydrogen`: H(2s) and H(2p) on their own. Electron excitation from 1s
+  (`subshell_excitation_fit`), ionization (`subshell_ionization_fit`) and the mixing 2s -> 2p by
+  electrons (`electron_mixing_fit`) and protons (`proton_mixing_cross_section`). Eq. (8) of the
+  Jül-4105 report prints the electron mixing 10 times too small; the corrected value is used.
 - `CollisionProcess(..., energy_sharing="rudd", secondaries=RUDD_H2)`, for ionization by ion
   impact: the electron's energy is sampled from Rudd's spectrum at the relative speed
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
