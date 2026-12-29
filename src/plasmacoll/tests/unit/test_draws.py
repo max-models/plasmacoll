@@ -7,6 +7,7 @@ from typing import Any
 import cunumpy as xp
 import numpy as np
 import pytest
+from threadpoolctl import threadpool_limits
 
 from plasmacoll import coulomb, dsmc
 from plasmacoll.coulomb import CellMarkers
@@ -73,23 +74,20 @@ def test_the_step_does_not_depend_on_the_threads(name) -> None:
     """The numbers belong to the cell: one or four threads, the same velocities."""
     molecule = dsmc.Molecule("Ar", 6.6e-26, 4.0e-10, 0.81)
     results = []
-    previous = xp.threads.openmp_threads()
-    try:
-        for threads in (1, 4):
-            xp.threads.set_openmp_threads(threads)
-            cells = _cells(20_000, np.full(20_000, 1.0e12))
-            start = cells.velocities.copy()
-            rng = np.random.default_rng(1)
+    # the first step loads the kernel, and with it the OpenMP that the limit applies to
+    for threads in (None, 1, 4):
+        cells = _cells(20_000, np.full(20_000, 1.0e12))
+        start = cells.velocities.copy()
+        rng = np.random.default_rng(1)
+        with threadpool_limits(threads, user_api="openmp"):
             if name == "coulomb":
                 coulomb.collide_intra(cells, 1.0e-6, 1.0e-6, rng=rng)
             else:
                 dsmc.collide_intra(cells, molecule, 1.0e-6, 1.0e-6, rng=rng)
-            assert not np.array_equal(cells.velocities, start)
-            results.append(cells.velocities)
-    finally:
-        if previous is not None:
-            xp.threads.set_openmp_threads(previous)
-    np.testing.assert_array_equal(*results)
+        assert not np.array_equal(cells.velocities, start)
+        results.append(cells.velocities)
+    np.testing.assert_array_equal(results[0], results[1])
+    np.testing.assert_array_equal(results[1], results[2])
 
 
 @on_the_host
