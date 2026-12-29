@@ -74,7 +74,7 @@ class _Step:
         velocities = np.empty((9, size))
         arguments = (
             *rows, stride, weights, chosen, SEED, stratum, *gas, nu_max, dt, M_E,
-            *plan.arguments, self.counts, self.weight_sums, markers, codes, velocities,
+            *plan.host_arguments(), self.counts, self.weight_sums, markers, codes, velocities,
             self.energy,
         )  # fmt: skip
         if name == "cuda":

@@ -97,7 +97,7 @@ from __future__ import annotations
 import math
 import os
 import warnings
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
@@ -177,7 +177,6 @@ class ScoreRecord:
     births: dict[str, list[tuple[str, Array]]] = field(default_factory=dict)
 
 
-@dataclass
 class MCCDiagnostics:
     """Collision counters for one species and one time step.
 
@@ -203,21 +202,202 @@ class MCCDiagnostics:
             (`plasmacoll.process.CollisionProcess.boost`); ``counts``
             and ``weights`` hold the events in which the incident marker
             collided, an unbiased estimate of the process's events.
+
+    On the device the counters, event weights and energy change can be left in
+    their arrays (`device_arrays`) and are read back together on the first access
+    to one of the fields above.
     """
 
-    candidates: int = 0
-    null_collisions: int = 0
-    counts: dict[str, int] = field(default_factory=dict)
-    weights: dict[str, float] = field(default_factory=dict)
-    forced: dict[str, int] = field(default_factory=dict)
-    bound_violations: int = 0
-    collision_probability: float = 0.0
-    energy_change: float = 0.0
+    def __init__(
+        self,
+        candidates: int = 0,
+        null_collisions: int = 0,
+        counts: dict[str, int] | None = None,
+        weights: dict[str, float] | None = None,
+        forced: dict[str, int] | None = None,
+        bound_violations: int = 0,
+        collision_probability: float = 0.0,
+        energy_change: float = 0.0,
+    ) -> None:
+        """Initialize the counters (empty unless given)."""
+        self._candidates = int(candidates)
+        self._null_collisions = int(null_collisions)
+        self._counts = {} if counts is None else counts
+        self._weights = {} if weights is None else weights
+        self._forced = {} if forced is None else forced
+        self._bound_violations = int(bound_violations)
+        self._collision_probability = float(collision_probability)
+        self._energy_change: Any = energy_change
+        self._deferred: tuple[Any, ...] | None = None
+
+    def _resolve(self) -> None:
+        """Read the deferred device arrays back and fill the host fields."""
+        pending = self._deferred
+        if pending is None:
+            return
+        self._deferred = None
+        names, counts, weight_sums, energy, warn = pending
+        host_counts = np.asarray(xp.to_numpy(counts) if xp.is_gpu(counts) else counts)
+        host_weights = np.asarray(
+            xp.to_numpy(weight_sums) if xp.is_gpu(weight_sums) else weight_sums
+        )
+        host_energy = float(
+            np.ravel(xp.to_numpy(energy) if xp.is_gpu(energy) else energy)[0]
+        )
+        num = len(names)
+        self._counts = {
+            name: int(host_counts[index]) for index, name in enumerate(names)
+        }
+        self._weights = {
+            name: float(host_weights[index]) for index, name in enumerate(names)
+        }
+        self._forced = {
+            name: int(host_counts[num + 3 + index])
+            for index, name in enumerate(names)
+            if int(host_counts[num + 3 + index])
+        }
+        self._null_collisions = int(host_counts[num])
+        violations = int(host_counts[num + 1])
+        self._bound_violations = violations
+        self._energy_change = host_energy
+        if violations and warn is not None:
+            warn(violations)
+
+    def _set_deferred(
+        self,
+        names: Sequence[str],
+        counts: Array,
+        weight_sums: Array,
+        energy: Any,
+        warn: Callable[[int], None] | None = None,
+    ) -> None:
+        """Keep the device counters and read them on first access."""
+        self._deferred = (tuple(names), counts, weight_sums, energy, warn)
+
+    def device_arrays(
+        self,
+    ) -> tuple[tuple[str, ...], Array, Array, Any] | None:
+        """Return the device counters without reading them back, or ``None``.
+
+        Returns:
+        -------
+        names : tuple of str
+            The process names, in the order of the arrays' rows.
+        counts : array
+            The real collisions of each process, on the device.
+        weights : array
+            The summed weights of each process's events, on the device.
+        energy_change : array
+            The kinetic energy change (J) on the device, a scalar array.
+
+        ``None`` when the diagnostics are already on the host (host backend or
+        after their first read).
+        """
+        if self._deferred is None:
+            return None
+        names, counts, weight_sums, energy, _ = self._deferred
+        return names, counts[: len(names)], weight_sums, energy
+
+    @property
+    def candidates(self) -> int:
+        """Markers that drew a (real or null) collision."""
+        return self._candidates
+
+    @candidates.setter
+    def candidates(self, value: int) -> None:
+        self._candidates = int(value)
+
+    @property
+    def null_collisions(self) -> int:
+        """Candidates that drew the null collision."""
+        self._resolve()
+        return self._null_collisions
+
+    @null_collisions.setter
+    def null_collisions(self, value: int) -> None:
+        self._resolve()
+        self._null_collisions = int(value)
+
+    @property
+    def counts(self) -> dict[str, int]:
+        """Real collisions per process name (markers)."""
+        self._resolve()
+        return self._counts
+
+    @counts.setter
+    def counts(self, value: dict[str, int]) -> None:
+        self._resolve()
+        self._counts = value
+
+    @property
+    def weights(self) -> dict[str, float]:
+        """Physical events per process name (summed marker weights)."""
+        self._resolve()
+        return self._weights
+
+    @weights.setter
+    def weights(self, value: dict[str, float]) -> None:
+        self._resolve()
+        self._weights = value
+
+    @property
+    def forced(self) -> dict[str, int]:
+        """Forced events per boosted process name."""
+        self._resolve()
+        return self._forced
+
+    @forced.setter
+    def forced(self, value: dict[str, int]) -> None:
+        self._resolve()
+        self._forced = value
+
+    @property
+    def bound_violations(self) -> int:
+        """Candidates whose real frequency exceeded the bound."""
+        self._resolve()
+        return self._bound_violations
+
+    @bound_violations.setter
+    def bound_violations(self, value: int) -> None:
+        self._resolve()
+        self._bound_violations = int(value)
+
+    @property
+    def collision_probability(self) -> float:
+        """Probability of a collision per marker and step."""
+        return self._collision_probability
+
+    @collision_probability.setter
+    def collision_probability(self, value: float) -> None:
+        self._collision_probability = float(value)
+
+    @property
+    def energy_change(self) -> float:
+        """Kinetic energy (J) the collisions added to the markers."""
+        self._resolve()
+        value = self._energy_change
+        return float(xp.to_numpy(value)) if xp.is_gpu(value) else float(value)
+
+    @energy_change.setter
+    def energy_change(self, value: Any) -> None:
+        self._energy_change = value
 
     @property
     def real_collisions(self) -> int:
         """Return the number of real (non-null) collisions."""
         return sum(self.counts.values())
+
+    def __repr__(self) -> str:
+        """Show the counters, reading deferred device values first."""
+        self._resolve()
+        return (
+            f"MCCDiagnostics(candidates={self._candidates}, "
+            f"null_collisions={self._null_collisions}, counts={self._counts!r}, "
+            f"weights={self._weights!r}, forced={self._forced!r}, "
+            f"bound_violations={self._bound_violations}, "
+            f"collision_probability={self._collision_probability}, "
+            f"energy_change={self._energy_change!r})"
+        )
 
 
 @dataclass
@@ -619,6 +799,19 @@ def _kinetic_energy(mass: float, weights: Array, velocities: Array) -> float:
     )  # its own sum: a device scalar stays on the device
     energy = 0.5 * mass * module.sum(weights * module.sum(velocities**2, axis=1))
     return energy if xp.is_gpu(energy) else float(energy)
+
+
+#: The kinds whose collisions remove the incident marker.
+_REMOVING_KINDS = (
+    "attachment",
+    "charge_transfer",
+    "detachment",
+    "dissociative_attachment",
+    "dissociative_recombination",
+    "recombination",
+    "stripping",
+    "three_body_recombination",
+)
 
 
 class MonteCarloCollisions:
@@ -1626,40 +1819,31 @@ class MonteCarloCollisions:
             for batch in batches
         )
 
-    def _finish_kernel(
-        self,
-        species: str,
-        plan: _KernelPlan,
-        positions: Array,
-        weights: Array,
-        counts: np.ndarray,
-        weight_sums: np.ndarray,
-        events: tuple[Array, Array, Array],
-        energy_change: float,
-        removed: Array,
-        created: dict[str, list[NewMarkers]],
-        diagnostics: MCCDiagnostics,
-        consumed: dict[str, list[NewMarkers]],
-    ) -> None:
-        """The counters, the products and the reports of the events after the kernel ran."""
-        num = plan.num_processes
-        forced = counts[num + 3 :]
-        for index, record in enumerate(plan.records):
-            diagnostics.counts[record.name] = int(counts[index])
-            diagnostics.weights[record.name] = float(weight_sums[index])
-            if record.boost > 1.0 and counts[index] + forced[index]:
-                diagnostics.forced[record.name] = int(forced[index])
-        diagnostics.null_collisions = int(counts[num])
-        violations = int(counts[num + 1])
-        diagnostics.bound_violations = violations
+    def _warn_bound(self, species: str, violations: int, stacklevel: int = 3) -> None:
+        """Warn once that some candidates exceeded the collision frequency bound."""
         if violations and not self._warned_bound:
             warnings.warn(
                 f"{violations} {species} marker(s) exceeded the null-collision "
                 "frequency bound; collision rates are underestimated.",
                 RuntimeWarning,
-                stacklevel=3,
+                stacklevel=stacklevel,
             )
             self._warned_bound = True
+
+    def _apply_events(
+        self,
+        plan: _KernelPlan,
+        positions: Array,
+        weights: Array,
+        counts: np.ndarray,
+        events: tuple[Array, Array, Array],
+        removed: Array,
+        created: dict[str, list[NewMarkers]],
+        consumed: dict[str, list[NewMarkers]],
+    ) -> None:
+        """Create the products and mark the removals of the recorded kernel events."""
+        num = plan.num_processes
+        forced = counts[num + 3 :]
         reports = {
             "consumed": consumed,
             "excited": self._excited,
@@ -1703,6 +1887,37 @@ class MonteCarloCollisions:
                     )
                 if record.removes and code == index:
                     removed[markers] = True
+
+    def _finish_kernel(
+        self,
+        species: str,
+        plan: _KernelPlan,
+        positions: Array,
+        weights: Array,
+        counts: np.ndarray,
+        weight_sums: np.ndarray,
+        events: tuple[Array, Array, Array],
+        energy_change: float,
+        removed: Array,
+        created: dict[str, list[NewMarkers]],
+        diagnostics: MCCDiagnostics,
+        consumed: dict[str, list[NewMarkers]],
+    ) -> None:
+        """The counters, the products and the reports of the events after the kernel ran."""
+        num = plan.num_processes
+        forced = counts[num + 3 :]
+        for index, record in enumerate(plan.records):
+            diagnostics.counts[record.name] = int(counts[index])
+            diagnostics.weights[record.name] = float(weight_sums[index])
+            if record.boost > 1.0 and counts[index] + forced[index]:
+                diagnostics.forced[record.name] = int(forced[index])
+        diagnostics.null_collisions = int(counts[num])
+        violations = int(counts[num + 1])
+        diagnostics.bound_violations = violations
+        self._warn_bound(species, violations, stacklevel=3)
+        self._apply_events(
+            plan, positions, weights, counts, events, removed, created, consumed
+        )
         diagnostics.energy_change = energy_change + self._products_energy(created)
 
     def _local_gas(
@@ -1744,10 +1959,13 @@ class MonteCarloCollisions:
         diagnostics: MCCDiagnostics,
         consumed: dict[str, list[NewMarkers]],
         alive: Array | None = None,
+        deferred: bool = False,
     ) -> None:
         """Collide the ``candidates`` with the compiled kernel (see `kernel_plan`).
 
-        On the device: one thread per candidate, dead ones skipped, and one readback.
+        On the device: one thread per candidate, dead ones skipped, and one readback
+        (only the event counts when there are recorded events; with ``deferred`` the
+        counters, weights and energy change stay on the device).
         """
         from plasmacoll.kernels.mcc_collide import kernel
 
@@ -1762,7 +1980,8 @@ class MonteCarloCollisions:
         # forced events per process
         counts = lib.zeros(2 * num_processes + 3, dtype=np.int64)
         weight_sums = lib.zeros(num_processes)
-        room = num if any(record.recorded for record in plan.records) else 0
+        recorded_any = any(record.recorded for record in plan.records)
+        room = num if recorded_any else 0
         parents, codes = (lib.empty(room, dtype=np.int64) for _ in range(2))
         products = lib.empty((9, room))
         energy = lib.zeros(1)
@@ -1772,7 +1991,7 @@ class MonteCarloCollisions:
             lib.ascontiguousarray(candidates, dtype=np.int64),
             *(seed, stratum, *self._local_gas(plan, positions, candidates)),
             *(float(nu_max), float(dt), float(self._masses[species])),
-            *(plan.device_arguments() if on_device else plan.arguments),
+            *(plan.device_arguments() if on_device else plan.host_arguments()),
             *(counts, weight_sums, parents, codes, products, energy),
         ]
         if on_device:
@@ -1782,36 +2001,82 @@ class MonteCarloCollisions:
                 else xp.asarray(alive, dtype=bool).view(xp.int8)
             )
             kernel(*arguments, alive_bytes, n_threads=num)
-            # everything the host needs in one transfer (a readback waits for the device)
-            packed = xp.to_numpy(
-                xp.concatenate([counts.astype(xp.float64), weight_sums, energy])
-            )
-            counts = packed[: 2 * num_processes + 3].astype(np.int64)
-            weight_sums, energy = packed[counts.size : -1], packed[-1:]
+            if deferred:
+                host_counts = (
+                    xp.to_numpy(counts).astype(np.int64, copy=False)
+                    if recorded_any
+                    else None
+                )
+                host_weight_sums = None
+                host_energy = None
+            else:
+                # everything the host needs in one transfer (a readback waits for the device)
+                packed = xp.to_numpy(
+                    xp.concatenate([counts.astype(xp.float64), weight_sums, energy])
+                )
+                host_counts = packed[: 2 * num_processes + 3].astype(np.int64)
+                host_weight_sums = packed[host_counts.size : -1]
+                host_energy = float(packed[-1])
         else:
             kernel(*arguments)
+            host_counts = counts
+            host_weight_sums = weight_sums
+            host_energy = float(energy[0])
         if copied:
             for axis, row in enumerate(rows):
                 velocities[:, axis] = row
-        made = int(counts[num_processes + 2])
-        parents, codes, products = parents[:made], codes[:made], products[:, :made]
-        if made and (on_device or plan.mixes_events):
-            # by process, then by marker (the device appends them in any order)
-            order = (
-                xp.argsort(codes * int(velocities.shape[0]) + parents)
-                if on_device
-                else np.argsort(codes, kind="stable")
+        events: tuple[Array, Array, Array] = (parents, codes, products)
+        if host_counts is not None:
+            made = int(host_counts[num_processes + 2])
+            events = (parents[:made], codes[:made], products[:, :made])
+            if made and (on_device or plan.mixes_events):
+                # by process, then by marker (the device appends them in any order)
+                order = (
+                    xp.argsort(codes[:made] * int(velocities.shape[0]) + parents[:made])
+                    if on_device
+                    else np.argsort(codes[:made], kind="stable")
+                )
+                events = (events[0][order], events[1][order], events[2][:, order])
+            if deferred and on_device:
+                self._apply_events(
+                    plan,
+                    positions,
+                    weights,
+                    host_counts,
+                    events,
+                    removed,
+                    created,
+                    consumed,
+                )
+        if deferred and on_device:
+            if created:
+                total_energy = energy[0] + self._products_energy(created)
+            else:
+                total_energy = energy[0] + 0.0
+
+            def warn(violations: int, species: str = species) -> None:
+                self._warn_bound(species, violations, stacklevel=3)
+
+            diagnostics._set_deferred(
+                [record.name for record in plan.records],
+                counts,
+                weight_sums,
+                total_energy,
+                warn,
             )
-            parents, codes, products = parents[order], codes[order], products[:, order]
+            return
+        assert host_counts is not None
+        assert host_weight_sums is not None
+        assert host_energy is not None
         self._finish_kernel(
             species,
             plan,
             positions,
             weights,
-            counts,
-            weight_sums,
-            (parents, codes, products),
-            float(energy[0]),
+            host_counts,
+            host_weight_sums,
+            events,
+            host_energy,
             removed,
             created,
             diagnostics,
@@ -1855,6 +2120,7 @@ class MonteCarloCollisions:
         dt: float,
         alive: Array | None = None,
         in_place: bool = False,
+        deferred: bool = False,
     ) -> MCCResult:
         """Collide one species' markers for one time step ``dt`` (s).
 
@@ -1870,6 +2136,10 @@ class MonteCarloCollisions:
             in_place: Update the collided rows of ``velocities`` directly,
                 which avoids copying the marker storage; otherwise the result
                 holds a new array.
+            deferred: Keep the collision counters, summed weights and energy
+                change in their device arrays (see
+                `MCCDiagnostics.device_arrays`) instead of reading them back;
+                on the host backend the diagnostics are always on the host.
 
         Returns:
             The new velocities, the removed markers, the created markers per
@@ -1966,6 +2236,7 @@ class MonteCarloCollisions:
                 diagnostics,
                 consumed,
                 alive,
+                deferred,
             )
             return MCCResult(
                 velocities,
@@ -2037,6 +2308,7 @@ class MonteCarloCollisions:
         excited: dict[str, list[NewMarkers]] | None = None,
         deexcited: dict[str, list[NewMarkers]] | None = None,
         recombined: dict[str, list[NewMarkers]] | None = None,
+        deferred: bool = False,
     ) -> dict[str, MCCDiagnostics]:
         """Collide every species in ``species`` for one time step ``dt`` (s), in place.
 
@@ -2072,6 +2344,9 @@ class MonteCarloCollisions:
                 state are appended to it (see `MCCResult.deexcited`).
             recombined: If given, the recombinations are appended to it per
                 background (see `MCCResult.recombined`).
+            deferred: Keep the diagnostics of every species in their device
+                arrays where the kernel runs on the device (see
+                `MCCDiagnostics.device_arrays`); host diagnostics are unchanged.
 
         Returns:
             The collision counters of every species that collided.
@@ -2098,8 +2373,12 @@ class MonteCarloCollisions:
                 dt=dt[name] if isinstance(dt, Mapping) else dt,
                 alive=getattr(markers, "alive", None),
                 in_place=True,
+                deferred=deferred,
             )
-            if bool(xp.any(result.removed)):
+            if any(
+                process.kind in _REMOVING_KINDS
+                for process in self._processes.get(name, ())
+            ):
                 markers.remove(result.removed)
             for product, batches in result.created.items():
                 pending.setdefault(product, []).extend(batches)
@@ -2327,17 +2606,6 @@ _TRANSFER_SLOTS: dict[str, dict[str, int]] = {
     "stripping": {"projectile": 1, "electron": 1, "ion": 0},
     "three_body_recombination": {"neutral": 0},
 }
-#: The kinds whose collisions remove the incident marker.
-_REMOVING_KINDS = (
-    "attachment",
-    "charge_transfer",
-    "detachment",
-    "dissociative_attachment",
-    "dissociative_recombination",
-    "recombination",
-    "stripping",
-    "three_body_recombination",
-)
 
 
 class _EventRecord(NamedTuple):
@@ -2365,6 +2633,7 @@ class _KernelPlan:
     arguments: tuple[Any, ...]
     backgrounds: tuple[str, ...]
     _device_arguments: tuple[Any, ...] | None = None
+    _host_arguments: tuple[Any, ...] | None = None
 
     @property
     def num_processes(self) -> int:
@@ -2378,10 +2647,21 @@ class _KernelPlan:
         return len(recorded) > 1 or any(record.boost > 1.0 for record in recorded)
 
     def device_arguments(self) -> tuple[Any, ...]:
-        """The per-process arrays on the device, copied once."""
+        """The per-process arrays on the device, copied once (tables stay there)."""
         if self._device_arguments is None:
-            self._device_arguments = tuple(xp.asarray(a) for a in self.arguments)
+            self._device_arguments = tuple(
+                a if xp.is_gpu(a) else xp.asarray(a) for a in self.arguments
+            )
         return self._device_arguments
+
+    def host_arguments(self) -> tuple[Any, ...]:
+        """The per-process arrays on the host, for markers that are NumPy arrays."""
+        if self._host_arguments is None:
+            self._host_arguments = tuple(
+                np.asarray(xp.to_numpy(a)) if xp.is_gpu(a) else a
+                for a in self.arguments
+            )
+        return self._host_arguments
 
     @staticmethod
     def _covers(collisions: MonteCarloCollisions, process: CollisionProcess) -> bool:
@@ -2465,9 +2745,20 @@ class _KernelPlan:
             losses.append(loss * ELEMENTARY_CHARGE)
             masses.append(products)
             table = process.cross_section
-            energies.append(np.asarray(xp.to_numpy(table.energy), dtype=float))
-            sigmas.append(np.asarray(xp.to_numpy(table.sigma), dtype=float))
-        lengths = np.array([energy.size for energy in energies], dtype=np.int64)
+            energies.append(table.energy)
+            sigmas.append(table.sigma)
+        # Keep the tables where they live: a device table is concatenated on the
+        # device (no copy to the host to build the plan, and none back).
+        modules = {xp.get_array_module(energy) for energy in energies}
+        module: Any = next(iter(modules)) if len(modules) == 1 else None
+        if module is None:
+            energies = [np.asarray(xp.to_numpy(e), dtype=float) for e in energies]
+            sigmas = [np.asarray(xp.to_numpy(s), dtype=float) for s in sigmas]
+            module = np
+        else:
+            energies = [module.asarray(e, dtype=float) for e in energies]
+            sigmas = [module.asarray(s, dtype=float) for s in sigmas]
+        lengths = np.array([energy.shape[0] for energy in energies], dtype=np.int64)
         index_of = {name: index for index, name in enumerate(backgrounds)}
         gas = [gases[name] for name in backgrounds]
 
@@ -2498,7 +2789,7 @@ class _KernelPlan:
             np.array(masses, dtype=float).reshape(len(processes), 2),
             np.cumsum(lengths) - lengths,
             lengths,
-            np.concatenate(energies),
-            np.concatenate(sigmas),
+            module.concatenate(energies),
+            module.concatenate(sigmas),
         )
         return cls(tuple(records), arguments, tuple(backgrounds))
