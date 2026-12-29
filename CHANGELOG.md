@@ -27,6 +27,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
+- The implicit steps of the Landau collisions run in a compiled kernel (`landau_step`), one cell
+  after the other with its arrays in the cache: 1.3 to 7 times faster on four threads, most with
+  many markers per cell. The solution and the number of evaluations are the same. The GPU, runs
+  with fewer than a few cells per thread and the `"safeguarded"` solver keep the array operations.
 - The compiled Monte Carlo kernel collides with every kind of process, also with several ion
   species, boosted processes and excited states: 2 to 4 times faster than the array operations
   that these species took before. Only watched processes, the `"rudd"` sharing and cross sections

@@ -598,7 +598,8 @@ def _hipims_cells(seed, counts_e, counts_i):
 
 @pytest.mark.parametrize("scheme", ["discrete_gradient", "midpoint"])
 def test_the_blocks_save_evaluations_and_keep_the_solution(monkeypatch, scheme):
-    """Preconditioned or not, the step ends at the same velocities."""
+    """Preconditioned or not, the step ends at the same velocities (array operations)."""
+    monkeypatch.setattr(landau, "_cell_by_cell", landau._implicit)
     results = []
     for blocks in (True, False):
         if not blocks:
@@ -754,8 +755,9 @@ def test_converged_cells_leave_the_evaluations(monkeypatch, pairs_from):
     """The last evaluations cover fewer markers, and every cell ends as when alone.
 
     The pair kernels run always, on all four cells only, or never. The last cell is
-    nearly weightless and converges at once, which leaves three.
+    nearly weightless and converges at once, which leaves three. The array operations.
     """
+    monkeypatch.setattr(landau, "_cell_by_cell", landau._implicit)
     monkeypatch.setattr(landau, "_threads", lambda: pairs_from)
     monkeypatch.setattr(landau, "CELLS_PER_THREAD", 1)
     counts = [60, 60, 60, 60]

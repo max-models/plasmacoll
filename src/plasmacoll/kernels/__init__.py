@@ -25,7 +25,8 @@ The kernels include those of the binary Coulomb collisions (`plasmacoll.coulomb`
 their CUDA versions in ``coulomb_pair.cuh``; those of the Landau collisions
 (`plasmacoll.landau`): ``landau_density``, ``landau_score`` and ``landau_drift``, and
 their pair forms ``landau_density_pairs``, ``landau_score_pairs`` and
-``landau_drift_pairs`` (CPU only). ``cell_extremes`` and
+``landau_drift_pairs`` (CPU only), which share their sums (``landau_cell.hpp``) with
+``landau_step``, the whole implicit step of every cell. ``cell_extremes`` and
 ``react_collide`` are those of the reactions (`plasmacoll.reactions`; the reactions of a cell
 are in ``react_cell.cuh``, shared by C++ and CUDA). ``cell_sums`` sums the weights and velocity moments of
 the cells for both.

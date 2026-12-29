@@ -19,7 +19,7 @@ and for any marker weights. The softening ``delta`` (a tenth of the Gaussian wid
 default) bounds the pull between markers close in velocity, which would otherwise stiffen
 the implicit step; it changes the rates by less than 0.1 %. The pair sums are direct, O(N^2) per cell;
 on the CPU with at least `CELLS_PER_THREAD` cells per OpenMP thread, the threads share the
-cells and each pair is evaluated once (about 1.6 times faster), else one thread per marker
+cells, each pair is evaluated once and the whole implicit step of a cell is compiled, else one thread per marker
 evaluates every pair twice. The Landau kernels build with ``-O3 -ffast-math`` (a
 ``# cunumpy: flags`` line in their source): vectorised ``exp`` and sums,
 about 2 times faster again; ``PLASMACOLL_FLAGS=-march=native`` adds AVX for the machine at
@@ -47,7 +47,9 @@ The kernels are ``plasmacoll.kernels.landau_density``, ``landau_score`` and
 ``landau_drift`` (C++, Pyccel, NumPy and CUDA versions, one thread per marker), and
 ``landau_density_pairs``, ``landau_score_pairs`` and ``landau_drift_pairs`` (C++, Pyccel and
 NumPy, the threads sharing the cells, each pair once; the drifts of both species of a
-pair from one evaluation).
+pair from one evaluation). ``landau_step`` (C++ and NumPy) is the whole implicit step of a
+cell; without a C++ compiler, on the GPU, with fewer cells than above and with the
+``"safeguarded"`` solver, the array operations of this module step all cells together.
 
 Example:
     >>> import numpy as np
@@ -73,6 +75,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Any
 
 import cunumpy as xp
 import numpy as np
@@ -82,13 +85,20 @@ from methodcard import ConvergenceProblem, method
 from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll._types import Array
 from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, VACUUM_PERMITTIVITY
-from plasmacoll.coulomb import CellMarkers, _cell_log, _rank_scale, _run
+from plasmacoll.coulomb import (
+    CellMarkers,
+    _cell_log,
+    _cell_sums,
+    _rank_scale,
+    _run,
+)
 from plasmacoll.kernels.landau_density import kernel as _density_kernel
 from plasmacoll.kernels.landau_density_pairs import kernel as _density_pairs_kernel
 from plasmacoll.kernels.landau_drift import kernel as _drift_kernel
 from plasmacoll.kernels.landau_drift_pairs import kernel as _drift_pairs_kernel
 from plasmacoll.kernels.landau_score import kernel as _score_kernel
 from plasmacoll.kernels.landau_score_pairs import kernel as _score_pairs_kernel
+from plasmacoll.kernels.landau_step import kernel as _step_kernel
 
 __all__ = [
     "ACCELERATION",
@@ -185,13 +195,19 @@ def _spread(cells: CellMarkers, temperature_floor: float) -> tuple[Array, Array]
     keys, weights, velocities = cells.keys, cells.weights, cells.velocities
     weight = xp.bincount(keys, weights=weights, minlength=num_cells)
     safe = xp.where(weight > 0.0, weight, 1.0)
-    variance = xp.zeros(num_cells)
-    for d in range(3):
-        mean = xp.bincount(keys, weights=weights * velocities[d], minlength=num_cells)
-        square = xp.bincount(
-            keys, weights=weights * velocities[d] ** 2, minlength=num_cells
-        )
-        variance += (square - mean**2 / safe) / safe
+    if isinstance(velocities, np.ndarray):
+        sums = _cell_sums(cells.cell_start, velocities, weights, 5)
+        variance = (sums[4] - np.sum(sums[1:4] ** 2, axis=0) / safe) / safe
+    else:
+        variance = xp.zeros(num_cells)
+        for d in range(3):
+            mean = xp.bincount(
+                keys, weights=weights * velocities[d], minlength=num_cells
+            )
+            square = xp.bincount(
+                keys, weights=weights * velocities[d] ** 2, minlength=num_cells
+            )
+            variance += (square - mean**2 / safe) / safe
     floor = temperature_floor * ELEMENTARY_CHARGE / cells.mass
     sigma = xp.sqrt(xp.maximum(variance / 3.0, floor))
     counts = xp.maximum(cells.cell_start[1:] - cells.cell_start[:-1], 1)
@@ -1121,6 +1137,51 @@ def _implicit(
     return evaluations, change
 
 
+def _cell_by_cell(
+    species: Sequence[CellMarkers],
+    pairs: Sequence[tuple[int, int]],
+    coef: Array,
+    dt: float,
+    scheme: str,
+    widths: Sequence[Array],
+    alphas: Sequence[Array],
+    softening: float,
+    tolerance: float,
+    max_iterations: int,
+    acceleration: int,
+    halvings: int,
+    *_: Any,
+) -> tuple[int, float]:
+    """`_implicit` for NumPy markers, compiled: the threads share the cells.
+
+    Without a C++ compiler the kernel calls `_implicit`.
+    """
+    a, b = species[0], species[-1]
+    result = np.zeros(2)
+    _run(
+        _step_kernel,
+        [a.velocities, b.velocities, result],
+        a.cell_start,
+        b.cell_start,
+        a.velocities,
+        b.velocities,
+        a.weights,
+        b.weights,
+        coef,
+        np.stack([widths[0], widths[-1]]),
+        np.stack([alphas[0], alphas[-1]]),
+        np.array(
+            [a.mass, b.mass, dt, softening, tolerance, ROUND_OFF, MIN_DETERMINANT],
+            dtype=float,
+        ),
+        np.array([max_iterations, acceleration, halvings, STALL], dtype=np.int64),
+        int(len(pairs) == 1),
+        int(scheme == "discrete_gradient"),
+        result,
+    )
+    return int(result[0]), float(result[1])
+
+
 def _collide(
     species: Sequence[CellMarkers],
     pairs: Sequence[tuple[int, int]],
@@ -1156,7 +1217,8 @@ def _collide(
         raise ValueError("an implicit step needs max_iterations of at least 2")
     if any(cells.weights.shape[0] == 0 for cells in species):
         return 0  # nothing to collide with, e.g. on a rank without markers
-    evaluations, change = _implicit(
+    compiled = scheme != "explicit" and solver == "original" and _pairwise(species[0])
+    evaluations, change = (_cell_by_cell if compiled else _implicit)(
         species,
         pairs,
         coef,
