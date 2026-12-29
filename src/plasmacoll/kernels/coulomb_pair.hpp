@@ -6,19 +6,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
+#include "plasmacoll/kernels/draws.cuh"
 #include "plasmacoll/kernels/scatter_pair.hpp"
 
 namespace plasmacoll {
 
-// The (5, N) uniforms of the Coulomb kernels: the shuffle, two for the angle, the azimuth
-// and the acceptance of the heavier marker.
-struct CoulombUniforms {
-    const double *shuffle, *r1, *r2, *r3, *accept;
-    CoulombUniforms(const double* data, const int64_t* shape)
-        : shuffle(data), r1(data + shape[1]), r2(data + 2 * shape[1]),
-          r3(data + 3 * shape[1]), accept(data + 4 * shape[1]) {}
-};
+// What the counters of a cell are for (CellDraws::bits).
+enum CoulombDraw { SHUFFLE_A = 0, ANGLE = 1, HEAVIER = 2, SHUFFLE_B = 3 };
 
 // The cosine of the scattering angle for the scattering parameter s. Method 0 (Takizuka
 // and Abe): tan(chi / 2) normal with the variance s / 2, by Box-Muller. Method 1 (Nanbu):
@@ -56,23 +52,33 @@ inline double coulomb_cos_chi(double s, int64_t method, double r1, double r2) {
 template <typename Real>
 inline void coulomb_scatter(const Rows<Real>& va, int64_t ia, double wa, const Rows<Real>& vb,
                             int64_t ib, double wb, double mass_a, double mass_b, double coef,
-                            int64_t method, const CoulombUniforms& uniforms, int64_t slot) {
+                            int64_t method, const CellDraws& draws, int64_t k) {
     const Relative u = relative_velocity(va, ia, vb, ib);
     if (u.square <= 0.0) return;
     const double speed = std::sqrt(u.square);
-    const double cos_chi = coulomb_cos_chi(coef / (u.square * speed), method,
-                                           uniforms.r1[slot], uniforms.r2[slot]);
-    const double accept = uniforms.accept[slot] * std::max(wa, wb);
-    turn_pair(va, ia, vb, ib, u, speed, cos_chi, uniforms.r3[slot], mass_a, mass_b,
+    const cunumpy_u32x4 angle = draws.bits(k, ANGLE);
+    // the heavier marker's number, and a second one for the angle of Takizuka and Abe
+    double accept = 0.0, r2 = 0.0;
+    if (method == 0 || wa != wb) {
+        const cunumpy_u32x4 more = draws.bits(k, HEAVIER);
+        accept = first_uniform(more) * std::max(wa, wb);
+        r2 = second_uniform(more);
+    }
+    const double cos_chi =
+        coulomb_cos_chi(coef / (u.square * speed), method, 1.0 - first_uniform(angle), r2);
+    turn_pair(va, ia, vb, ib, u, speed, cos_chi, second_uniform(angle), mass_a, mass_b,
               accept < wb, accept < wa);
 }
 
-// Write a random permutation of first .. first + count - 1 to order (Fisher-Yates).
-inline void shuffle_cell(int64_t* order, const double* uniform, int64_t first, int64_t count) {
+// Write a random permutation of first .. first + count - 1 to order (Fisher-Yates), with one
+// word of the random bits per step.
+inline void shuffle_cell(int64_t* order, const CellDraws& draws, int purpose, int64_t first,
+                         int64_t count) {
     for (int64_t k = 0; k < count; ++k) order[k] = first + k;
+    cunumpy_u32x4 bits{};
     for (int64_t k = count - 1; k > 0; --k) {
-        const int64_t j = std::min(static_cast<int64_t>(uniform[k] * (k + 1)), k);
-        std::swap(order[k], order[j]);
+        if (k == count - 1 || k % 4 == 3) bits = draws.bits(k / 4, purpose);
+        std::swap(order[k], order[pick(bits.v[k % 4], k + 1)]);
     }
 }
 

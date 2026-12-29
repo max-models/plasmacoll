@@ -68,6 +68,7 @@ from plasmacoll.coulomb import CellMarkers, _rank_scale, _rng, _run
 from plasmacoll.kernels.dsmc_collide_inter import kernel as _inter_kernel
 from plasmacoll.kernels.dsmc_collide_intra import kernel as _intra_kernel
 from plasmacoll.kernels.dsmc_count import kernel as _count_kernel
+from plasmacoll.mcc import draw_seed
 from plasmacoll.metals import (
     ARGON_VHS,
     METAL_COLLISION_DATA,
@@ -289,7 +290,7 @@ def _collide(
     if a.num_cells != other.num_cells:
         raise ValueError("both species must be sorted into the same cells")
     num_cells = a.num_cells
-    rng = _rng(rng)
+    seed = draw_seed(_rng(rng))
     coef, exponent = _sigma_g(molecule_a, molecule_b)
     alpha = pair_parameters(molecule_a, molecule_b)[3]
     sigma_g_max = xp.zeros(num_cells)
@@ -305,7 +306,7 @@ def _collide(
         a.weights,
         other.weights,
         _scale(a, other, dt, cell_volume) * xp.ones(num_cells),
-        xp.asarray(rng.random(num_cells)),
+        seed,
         sigma_g_max,
         weight_max,
         candidates,
@@ -313,24 +314,18 @@ def _collide(
         float(exponent),
         int(same),
     )
-    offsets = xp.zeros(num_cells + 1, dtype=xp.int64)
-    offsets[1:] = xp.cumsum(candidates)
-    total = int(offsets[-1])
     collisions = xp.zeros(num_cells, dtype=xp.int64)
-    if total == 0:
-        return collisions
-    uniforms = xp.asarray(rng.random((6, total)))
     if same:
         _run(
             _intra_kernel,
             [a.velocities, collisions],
-            offsets,
+            candidates,
             a.cell_start,
             a.velocities,
             a.weights,
             sigma_g_max,
             weight_max,
-            uniforms,
+            seed,
             collisions,
             float(molecule_a.mass),
             float(coef),
@@ -341,7 +336,7 @@ def _collide(
         _run(
             _inter_kernel,
             [a.velocities, other.velocities, collisions],
-            offsets,
+            candidates,
             a.cell_start,
             other.cell_start,
             a.velocities,
@@ -350,7 +345,7 @@ def _collide(
             other.weights,
             sigma_g_max,
             weight_max,
-            uniforms,
+            seed,
             collisions,
             float(molecule_a.mass),
             float(molecule_b.mass),

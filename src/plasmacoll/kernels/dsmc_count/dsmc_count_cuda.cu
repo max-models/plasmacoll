@@ -6,6 +6,7 @@
 // (float or double, the markers' precision, deduced by cunumpy's CudaKernelTemplate);
 // the arithmetic is in double for both.
 #include "cunumpy/array_view.cuh"
+#include "plasmacoll/kernels/dsmc_pair.cuh"
 
 template <typename Real>
 __device__ __forceinline__ double dsmc_largest_deviation(
@@ -43,7 +44,7 @@ void dsmc_count(
     Array1D<Weight> weights_a,
     Array1D<Weight> weights_b,
     Array1D<double> scale,
-    Array1D<double> rounding,
+    long long seed,
     Array1D<double> sigma_g_max,
     Array1D<double> weight_max,
     Array1D<long long> candidates,
@@ -88,6 +89,7 @@ void dsmc_count(
     weight_max(cell) = weight;
     const double expected = pairs * sigma_g_max(cell) * weight * scale(cell);
     long long number = (long long)expected;
-    if (rounding(cell) < expected - (double)number) number += 1;
+    const double rounding = first_uniform(make_draws(seed, cell).bits(0, ROUNDING));
+    if (rounding < expected - (double)number) number += 1;
     candidates(cell) = number;
 }

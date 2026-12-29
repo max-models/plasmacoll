@@ -3,18 +3,23 @@
 // The C++ version (CPU); mcc_collide_numpy.py next to this file has the same arguments and
 // documents them. Two passes over the processes of a candidate: the frequencies and their
 // sum, then the draw. The loop over the candidates is serial, so the products keep the order
-// of their parents. The arithmetic is in double for float32 velocities too.
+// of their parents. The numbers that every candidate needs are drawn for a block of candidates
+// at once (vectorised), those of a collision when it happens. The arithmetic is in double for float32 velocities too.
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
 
+#include "plasmacoll/kernels/draw_blocks.hpp"
+#include "plasmacoll/kernels/draws.cuh"
+
 namespace {
 
 constexpr double ELEMENTARY_CHARGE = 1.602176634e-19;
 constexpr double HARTREE_EV = 27.211386245988;
 constexpr double PI = 3.14159265358979323846;
+constexpr double GOLDEN_STEP = 0.6180339887498949;
 
 enum Kind : int64_t { SCATTER = 0, BACKSCATTER = 1, IONIZATION = 2 };
 enum Scattering : int64_t { ISOTROPIC = 0, VAHEDI_SURENDRA = 1, OKHRIMOVSKYY = 2 };
@@ -88,9 +93,10 @@ void mcc_collide(
     S* vz_all, const int64_t* vz_all_shape,
     double* weights, const int64_t* weights_shape,
     int64_t* candidates, const int64_t* candidates_shape,
-    double* normals, const int64_t* normals_shape,
-    double* uniforms, const int64_t* uniforms_shape,
+    int64_t seed,
+    double stratum,
     double* density_factor, const int64_t* density_factor_shape,
+    double* thermal_factor, const int64_t* thermal_factor_shape,
     double nu_max,
     double dt,
     double mass,
@@ -119,24 +125,41 @@ void mcc_collide(
     const int64_t num_candidates = candidates_shape[0];
     const int64_t num_processes = kind_shape[0];
     const int64_t num_backgrounds = background_mass_shape[0];
-    const int64_t drawn = normals_shape[1], columns = uniforms_shape[1];
     const int64_t room = product_electron_shape[1];
     const int64_t factors = density_factor_shape[1];  // 0: every background is uniform
+    const int64_t thermal_factors = thermal_factor_shape[1];
     std::vector<double> frequency(static_cast<size_t>(num_processes));
     std::vector<Vector> partner(static_cast<size_t>(num_backgrounds));
     const double candidate = -std::expm1(-nu_max * dt);  // the probability of a candidate
     int64_t num_products = 0;
     double change = 0.0;
+    using plasmacoll::LANES;
+    uint64_t stream[LANES] = {};
+    double process[LANES], share[LANES];
+    // one more than used for an odd number: they come in pairs
+    std::vector<double> normals(static_cast<size_t>((3 * num_backgrounds + 1) * LANES));
     for (int64_t c = 0; c < num_candidates; ++c) {
         const int64_t i = candidates[c];
         const double vx = vx_all[i], vy = vy_all[i], vz = vz_all[i];
-        const auto uniform = [&](int64_t row) { return uniforms[row * columns + c]; };
+        const int64_t lane = c % LANES;
+        if (lane == 0) {
+            for (int64_t l = 0; l < std::min<int64_t>(LANES, num_candidates - c); ++l)
+                stream[l] = static_cast<uint64_t>(candidates[c + l]);
+            plasmacoll::uniform_block(seed, stream, 0, process, share);
+            // normal n = 3 b + axis is half of pair n / 2
+            for (int64_t n = 0; n < 3 * num_backgrounds; n += 2) {
+                double* const z = normals.data() + n * LANES;
+                plasmacoll::normal_block(seed, stream, 3 + n / 2, z, z + LANES);
+            }
+        }
         for (int64_t b = 0; b < num_backgrounds; ++b) {
             const double* const drift = background_drift + 3 * b;
-            const double* const normal = normals + 3 * b * drawn + c;
-            partner[b] = {drift[0] + background_thermal[b] * normal[0],
-                          drift[1] + background_thermal[b] * normal[drawn],
-                          drift[2] + background_thermal[b] * normal[2 * drawn]};
+            const double* const normal = normals.data() + 3 * b * LANES + lane;
+            const double thermal =
+                thermal_factors == 0 ? background_thermal[b]
+                                     : background_thermal[b] * thermal_factor[b * thermal_factors + c];
+            partner[b] = {drift[0] + thermal * normal[0], drift[1] + thermal * normal[LANES],
+                          drift[2] + thermal * normal[2 * LANES]};
         }
         double total = 0.0;
         for (int64_t p = 0; p < num_processes; ++p) {
@@ -154,7 +177,12 @@ void mcc_collide(
         // a collision with probability 1 - exp(-total dt) per step, whatever the bound; the
         // process then in proportion to its frequency
         const double collision = -std::expm1(-total * dt);
-        const double reach = uniform(0) * candidate;
+        double fraction_of_bound = process[lane];
+        if (stratum >= 0.0) {
+            fraction_of_bound = stratum + GOLDEN_STEP * static_cast<double>(c);
+            fraction_of_bound -= std::floor(fraction_of_bound);
+        }
+        const double reach = fraction_of_bound * candidate;
         int64_t chosen = -1;
         if (reach < collision) {
             // a total above the bound: every candidate collides
@@ -184,10 +212,15 @@ void mcc_collide(
         Vector unit{0.0, 0.0, 1.0};
         if (g > 0.0) unit = {relative.x / g, relative.y / g, relative.z / g};
         Vector v;
+        const auto about = [&](double energy_ev, int purpose) {
+            const cunumpy_u32x4 bits = cunumpy_random_bits(seed, i, purpose);
+            return direction(scattering[p], energy_ev, first_uniform(bits), second_uniform(bits),
+                             unit);
+        };
         if (kind[p] == SCATTER) {
             const double lookup_energy = 0.5 * lookup_mass[p] * g * g / ELEMENTARY_CHARGE;
             const double new_speed = std::sqrt(std::max(g * g - 2.0 * loss[p] / reduced_mass, 0.0));
-            const Vector d = direction(scattering[p], lookup_energy, uniform(1), uniform(2), unit);
+            const Vector d = about(lookup_energy, 1);
             const double factor = neutral_mass / total_mass * new_speed;
             v = {center.x + factor * d.x, center.y + factor * d.y, center.z + factor * d.z};
         } else if (kind[p] == BACKSCATTER) {
@@ -200,19 +233,17 @@ void mcc_collide(
             if (sharing[p] == EQUAL) {
                 fraction = 0.5;
             } else if (sharing[p] == UNIFORM) {
-                fraction = uniform(5);
+                fraction = share[lane];
             } else if (residual > 0.0) {
                 const double width = sharing_width[p];
-                fraction = width * std::tan(uniform(5) * std::atan(residual / (2.0 * width))) / residual;
+                fraction = width * std::tan(share[lane] * std::atan(residual / (2.0 * width))) / residual;
             }
             const double primary_energy = (1.0 - fraction) * residual;
             const double secondary_energy = fraction * residual;
             const double primary_speed = std::sqrt(2.0 * primary_energy / mass);
             const double secondary_speed = std::sqrt(2.0 * secondary_energy / mass);
-            const Vector first = direction(scattering[p], primary_energy / ELEMENTARY_CHARGE,
-                                           uniform(1), uniform(2), unit);
-            const Vector second = direction(scattering[p], secondary_energy / ELEMENTARY_CHARGE,
-                                            uniform(3), uniform(4), unit);
+            const Vector first = about(primary_energy / ELEMENTARY_CHARGE, 1);
+            const Vector second = about(secondary_energy / ELEMENTARY_CHARGE, 2);
             v = {w.x + primary_speed * first.x, w.y + primary_speed * first.y,
                  w.z + primary_speed * first.z};
             product_parent[num_products] = i;

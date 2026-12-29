@@ -6,6 +6,6 @@ one if there is no C++ compiler; one CUDA thread per cell (the first array is th
 per-cell coefficient). `plasmacoll.coulomb` calls it.
 """
 
-from plasmacoll.kernels import KERNEL_PACKAGE
+from plasmacoll.kernels import KERNEL_PACKAGE, RANDOM_HEADERS
 
-kernel = KERNEL_PACKAGE.from_folder(__name__)
+kernel = KERNEL_PACKAGE.from_folder(__name__, include_dirs=RANDOM_HEADERS)

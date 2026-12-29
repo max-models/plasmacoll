@@ -12,6 +12,8 @@ arguments. :func:`plasmacoll.dsmc.collide_inter` calls it.
 from math import cos, sin, sqrt
 from typing import TypeVar
 
+from plasmacoll.kernels.philox_pyccel import random_bits, to_uniform
+
 #: The element type of the velocities: float32 or float64 storage (the markers'
 #: precision), the arithmetic in float64 for both (every load is converted with ``float``).
 S = TypeVar("S", "float32", "float64")  # noqa: F821 -- Pyccel types
@@ -107,7 +109,7 @@ def _scatter(
 
 def _collide_cell(
     cell: int,
-    offsets: "int[:]",
+    candidates: "int[:]",
     start_a: "int[:]",
     start_b: "int[:]",
     velocities_a: "S[:,:]",
@@ -116,7 +118,7 @@ def _collide_cell(
     weights_b: "W[:]",
     sigma_g_max: "float[:]",
     weight_max: "float[:]",
-    uniforms: "float[:,:]",
+    seed: int,
     collisions: "int[:]",
     mass_a: float,
     mass_b: float,
@@ -130,23 +132,25 @@ def _collide_cell(
     first_b = start_b[cell]
     count_b = start_b[cell + 1] - first_b
     done = 0
-    for k in range(offsets[cell], offsets[cell + 1]):
-        pick_a = int(uniforms[0, k] * count_a)
-        if pick_a >= count_a:
-            pick_a = count_a - 1
-        pick_b = int(uniforms[1, k] * count_b)
-        if pick_b >= count_b:
-            pick_b = count_b - 1
-        ia = first_a + pick_a
-        ib = first_b + pick_b
+    for k in range(candidates[cell]):
+        w0, w1, w2, w3 = random_bits(seed, cell, 4 * k)
+        collide = to_uniform(w2, w3)
+        ia = first_a + ((w0 * count_a) >> 32)
+        ib = first_b + ((w1 * count_b) >> 32)
         sigma_g = _sigma_g(velocities_a, ia, velocities_b, ib, sigma_coef, exponent)
         if sigma_g > sigma_g_max[cell]:
             sigma_g_max[cell] = sigma_g
         wa = float(weights_a[ia])
         wb = float(weights_b[ib])
         heavy = max(wa, wb)
-        if uniforms[2, k] * sigma_g_max[cell] * weight_max[cell] < sigma_g * heavy:
-            accept = uniforms[5, k] * heavy
+        if collide * sigma_g_max[cell] * weight_max[cell] < sigma_g * heavy:
+            w0, w1, w2, w3 = random_bits(seed, cell, 4 * k + 1)
+            r_cos = to_uniform(w0, w1)
+            r_phi = to_uniform(w2, w3)
+            accept = 0.0
+            if wa != wb:
+                w0, w1, w2, w3 = random_bits(seed, cell, 4 * k + 2)
+                accept = to_uniform(w0, w1) * heavy
             _scatter(
                 velocities_a,
                 ia,
@@ -155,8 +159,8 @@ def _collide_cell(
                 mass_a,
                 mass_b,
                 alpha,
-                uniforms[3, k],
-                uniforms[4, k],
+                r_cos,
+                r_phi,
                 accept < wb,
                 accept < wa,
             )
@@ -165,7 +169,7 @@ def _collide_cell(
 
 
 def dsmc_collide_inter(
-    offsets: "int[:]",
+    candidates: "int[:]",
     start_a: "int[:]",
     start_b: "int[:]",
     velocities_a: "S[:,:]",
@@ -174,7 +178,7 @@ def dsmc_collide_inter(
     weights_b: "W[:]",
     sigma_g_max: "float[:]",
     weight_max: "float[:]",
-    uniforms: "float[:,:]",
+    seed: int,
     collisions: "int[:]",
     mass_a: float,
     mass_b: float,
@@ -184,8 +188,8 @@ def dsmc_collide_inter(
 ) -> None:
     """Collide the candidate pairs of species ``a`` and ``b`` in every cell.
 
-    As ``dsmc_collide_intra``, with candidate ``k`` pairing a marker of ``a``
-    (``uniforms[0, k]``) with one of ``b`` (``uniforms[1, k]``).
+    As ``dsmc_collide_intra``, with every candidate pairing a marker of
+    ``a`` with one of ``b``.
     """
     # fmt: off
     #$ omp parallel for schedule(dynamic, 16)
@@ -193,7 +197,7 @@ def dsmc_collide_inter(
     for cell in range(collisions.shape[0]):
         _collide_cell(
             cell,
-            offsets,
+            candidates,
             start_a,
             start_b,
             velocities_a,
@@ -202,7 +206,7 @@ def dsmc_collide_inter(
             weights_b,
             sigma_g_max,
             weight_max,
-            uniforms,
+            seed,
             collisions,
             mass_a,
             mass_b,

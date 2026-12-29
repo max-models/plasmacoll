@@ -17,6 +17,7 @@
 // in double for both.
 #include "cunumpy/array_view.cuh"
 #include "cunumpy/atomic.cuh"
+#include "plasmacoll/kernels/draws.cuh"
 
 #define MCC_MAX_PROCESSES 62
 
@@ -82,6 +83,24 @@ __device__ void mcc_direction(long long model, double energy_ev, double u1, doub
     out[2] = cos_chi * gz + a * fz + b * sz;
 }
 
+// The velocity of the partner of candidate c (marker i) from background b.
+__device__ void mcc_partner(long long seed, long long i, long long b, long long c,
+                            const Array1D<double>& background_thermal,
+                            const Array2D<double>& background_drift,
+                            const Array2D<double>& thermal_factor, double* out) {
+    // normal n = 3 b + axis is half of pair n / 2
+    double z[4];
+    const long long pair = 3 * b / 2, odd = b % 2;
+    cunumpy_normal2(seed, i, 3 + pair, &z[0], &z[1]);
+    cunumpy_normal2(seed, i, 4 + pair, &z[2], &z[3]);
+    const double thermal = thermal_factor.shape[1] == 0
+                               ? background_thermal(b)
+                               : background_thermal(b) * thermal_factor(b, c);
+    out[0] = background_drift(b, 0) + thermal * z[odd];
+    out[1] = background_drift(b, 1) + thermal * z[odd + 1];
+    out[2] = background_drift(b, 2) + thermal * z[odd + 2];
+}
+
 template <typename Real>
 __global__
 void mcc_collide(
@@ -90,9 +109,10 @@ void mcc_collide(
     Array1D<Real> vz_all,
     Array1D<double> weights,
     Array1D<long long> candidates,
-    Array2D<double> normals,
-    Array2D<double> uniforms,
+    long long seed,
+    double stratum,
     Array2D<double> density_factor,
+    Array2D<double> thermal_factor,
     double nu_max,
     double dt,
     double mass,
@@ -137,11 +157,18 @@ void mcc_collide(
             const double vx = (double)vx_all(i), vy = (double)vy_all(i), vz = (double)vz_all(i);
             double frequency[MCC_MAX_PROCESSES];
             double total = 0.0;
+            // the partner of the background of the last process looked at
+            double partner[3];
+            long long drawn = -1;
+            const cunumpy_u32x4 process = cunumpy_random_bits(seed, i, 0);
             for (long long p = 0; p < num_processes; ++p) {
                 const long long b = background(p);
-                const double pgx = vx - (background_drift(b, 0) + background_thermal(b) * normals(3 * b, c));
-                const double pgy = vy - (background_drift(b, 1) + background_thermal(b) * normals(3 * b + 1, c));
-                const double pgz = vz - (background_drift(b, 2) + background_thermal(b) * normals(3 * b + 2, c));
+                if (b != drawn) {
+                    mcc_partner(seed, i, b, c, background_thermal, background_drift,
+                                thermal_factor, partner);
+                    drawn = b;
+                }
+                const double pgx = vx - partner[0], pgy = vy - partner[1], pgz = vz - partner[2];
                 const double pg = sqrt(pgx * pgx + pgy * pgy + pgz * pgz);
                 const double energy = 0.5 * lookup_mass(p) * pg * pg / ELEMENTARY_CHARGE;
                 const double sigma = mcc_sigma(energy, table_energy, table_sigma,
@@ -156,7 +183,12 @@ void mcc_collide(
             // process then in proportion to its frequency
             const double collision = -expm1(-total * dt);
             const double candidate = -expm1(-nu_max * dt);
-            const double reach = uniforms(0, c) * candidate;
+            double fraction_of_bound = first_uniform(process);
+            if (stratum >= 0.0) {
+                fraction_of_bound = stratum + 0.6180339887498949 * (double)c;
+                fraction_of_bound -= floor(fraction_of_bound);
+            }
+            const double reach = fraction_of_bound * candidate;
             long long chosen = -1;
             if (reach < collision) {
                 // a total above the bound: every candidate collides
@@ -174,9 +206,10 @@ void mcc_collide(
                 atomicAdd(&block_counts[p], 1ull);
                 cunumpy_atomic_add(&block_weights[p], weights(i));
                 const long long b = background(p);
-                const double wx = background_drift(b, 0) + background_thermal(b) * normals(3 * b, c);
-                const double wy = background_drift(b, 1) + background_thermal(b) * normals(3 * b + 1, c);
-                const double wz = background_drift(b, 2) + background_thermal(b) * normals(3 * b + 2, c);
+                if (b != drawn)
+                    mcc_partner(seed, i, b, c, background_thermal, background_drift,
+                                thermal_factor, partner);
+                const double wx = partner[0], wy = partner[1], wz = partner[2];
                 const double gx = vx - wx, gy = vy - wy, gz = vz - wz;
                 const double g = sqrt(gx * gx + gy * gy + gz * gz);
                 const double neutral_mass = background_mass(b);
@@ -188,11 +221,12 @@ void mcc_collide(
                 double ux = 0.0, uy = 0.0, uz = 1.0;
                 if (g > 0.0) { ux = gx / g; uy = gy / g; uz = gz / g; }
                 double nx, ny, nz, d[3];
+                const cunumpy_u32x4 angle = cunumpy_random_bits(seed, i, 1);
                 if (kind(p) == 0) {  // SCATTER
                     const double lookup_energy = 0.5 * lookup_mass(p) * g * g / ELEMENTARY_CHARGE;
                     const double speed_squared = g * g - 2.0 * loss(p) / reduced_mass;
                     const double new_speed = sqrt(fmax(speed_squared, 0.0));
-                    mcc_direction(scattering(p), lookup_energy, uniforms(1, c), uniforms(2, c),
+                    mcc_direction(scattering(p), lookup_energy, first_uniform(angle), second_uniform(angle),
                                   ux, uy, uz, d);
                     const double factor = neutral_mass / total_mass * new_speed;
                     nx = cx + factor * d[0]; ny = cy + factor * d[1]; nz = cz + factor * d[2];
@@ -206,10 +240,10 @@ void mcc_collide(
                     if (sharing(p) == 0) {
                         fraction = 0.5;
                     } else if (sharing(p) == 1) {
-                        fraction = uniforms(5, c);
+                        fraction = second_uniform(process);
                     } else if (residual > 0.0) {
                         const double width = sharing_width(p);
-                        fraction = width * tan(uniforms(5, c) * atan(residual / (2.0 * width))) / residual;
+                        fraction = width * tan(second_uniform(process) * atan(residual / (2.0 * width))) / residual;
                     } else {
                         fraction = 0.0;
                     }
@@ -218,12 +252,13 @@ void mcc_collide(
                     const double primary_speed = sqrt(2.0 * primary_energy / mass);
                     const double secondary_speed = sqrt(2.0 * secondary_energy / mass);
                     mcc_direction(scattering(p), primary_energy / ELEMENTARY_CHARGE,
-                                  uniforms(1, c), uniforms(2, c), ux, uy, uz, d);
+                                  first_uniform(angle), second_uniform(angle), ux, uy, uz, d);
                     nx = wx + primary_speed * d[0];
                     ny = wy + primary_speed * d[1];
                     nz = wz + primary_speed * d[2];
+                    const cunumpy_u32x4 other = cunumpy_random_bits(seed, i, 2);
                     mcc_direction(scattering(p), secondary_energy / ELEMENTARY_CHARGE,
-                                  uniforms(3, c), uniforms(4, c), ux, uy, uz, d);
+                                  first_uniform(other), second_uniform(other), ux, uy, uz, d);
                     const long long slot = (long long)cunumpy_atomic_add(
                         (unsigned long long*)&counts(num_processes + 2), 1ull);
                     product_parent(slot) = i;

@@ -18,6 +18,7 @@ from plasmacoll.kernels.dsmc_collide_intra import kernel as INTRA
 from plasmacoll.kernels.dsmc_count import kernel as COUNT
 from plasmacoll.tests.unit.test_coulomb_kernels import (
     COMPILER,
+    SEED,
     _run,
     _single,
     _starts,
@@ -41,8 +42,6 @@ def _case(seed):
         "wa": rng.uniform(0.5, 1.5, na),
         "wb": rng.uniform(0.5, 1.5, nb),
         "scale": rng.uniform(0.5, 3.0, len(COUNTS_A)),
-        "rounding": rng.random(len(COUNTS_A)),
-        "rng": rng,
     }
 
 
@@ -63,7 +62,7 @@ def _count(case, same, implementation):
             case["wa"],
             case[f"w{other}"],
             case["scale"],
-            case["rounding"],
+            SEED,
             out["sigma_g_max"],
             out["weight_max"],
             out["candidates"],
@@ -74,26 +73,19 @@ def _count(case, same, implementation):
     return out
 
 
-def _uniforms(case, counted):
-    offsets = _starts(counted["candidates"])
-    uniforms = np.random.default_rng(11).random((6, int(offsets[-1])))
-    return offsets, uniforms
-
-
 def _intra(case, counted, implementation):
-    offsets, uniforms = _uniforms(case, counted)
     velocities = case["va"].copy()
     bound = counted["sigma_g_max"].copy()
     collisions = np.zeros(len(COUNTS_A), dtype=np.int64)
     with xp.kernels.use_host_kernel_implementation(implementation):
         INTRA(
-            offsets,
+            counted["candidates"],
             case["start_a"],
             velocities,
             case["wa"],
             bound,
             counted["weight_max"],
-            uniforms,
+            SEED,
             collisions,
             1.5,
             SIGMA_COEF,
@@ -104,13 +96,12 @@ def _intra(case, counted, implementation):
 
 
 def _inter(case, counted, implementation):
-    offsets, uniforms = _uniforms(case, counted)
     va, vb = case["va"].copy(), case["vb"].copy()
     bound = counted["sigma_g_max"].copy()
     collisions = np.zeros(len(COUNTS_A), dtype=np.int64)
     with xp.kernels.use_host_kernel_implementation(implementation):
         INTER(
-            offsets,
+            counted["candidates"],
             case["start_a"],
             case["start_b"],
             va,
@@ -119,7 +110,7 @@ def _inter(case, counted, implementation):
             case["wb"],
             bound,
             counted["weight_max"],
-            uniforms,
+            SEED,
             collisions,
             1.0,
             3.0,
@@ -208,7 +199,6 @@ def test_dsmc_kernels_cuda_arithmetic_matches_cpu(tmp_path, same, dtype):
         "wa": case["wa"],
         "wb": case[f"w{other}"],
         "scale": case["scale"],
-        "rounding": case["rounding"],
         "sigma_g_max": np.zeros(cells),
         "weight_max": np.zeros(cells),
         "candidates": np.zeros(cells, dtype=np.int64),
@@ -217,7 +207,7 @@ def test_dsmc_kernels_cuda_arithmetic_matches_cpu(tmp_path, same, dtype):
     call = (
         cells,
         "dsmc_count(start_a_view, start_b_view, va_view, vb_view, wa_view, wb_view, "
-        "scale_view, rounding_view, sigma_g_max_view, weight_max_view, "
+        f"scale_view, {SEED}, sigma_g_max_view, weight_max_view, "
         f"candidates_view, {SIGMA_COEF}, {EXPONENT}, {int(same)})",
     )
     results = _run(
@@ -233,9 +223,8 @@ def test_dsmc_kernels_cuda_arithmetic_matches_cpu(tmp_path, same, dtype):
     ):
         np.testing.assert_allclose(result, expected[name], rtol=1e-12)
 
-    offsets, uniforms = _uniforms(case, expected)
     arrays = {
-        "offsets": offsets,
+        "candidates": expected["candidates"],
         "start_a": case["start_a"],
         "start_b": case["start_b"],
         "va": case["va"].copy(),
@@ -244,16 +233,15 @@ def test_dsmc_kernels_cuda_arithmetic_matches_cpu(tmp_path, same, dtype):
         "wb": case["wb"],
         "bound": expected["sigma_g_max"].copy(),
         "weight_max": expected["weight_max"],
-        "uniforms": uniforms,
         "collisions": np.zeros(cells, dtype=np.int64),
     }
-    views = {name: (2 if name in ("va", "vb", "uniforms") else 1) for name in arrays}
+    views = {name: (2 if name in ("va", "vb") else 1) for name in arrays}
     (tmp_path / "collide").mkdir()
     if same:
         call = (
             cells,
-            "dsmc_collide_intra(offsets_view, start_a_view, va_view, wa_view, "
-            "bound_view, weight_max_view, uniforms_view, collisions_view, 1.5, "
+            "dsmc_collide_intra(candidates_view, start_a_view, va_view, wa_view, "
+            f"bound_view, weight_max_view, {SEED}, collisions_view, 1.5, "
             f"{SIGMA_COEF}, {EXPONENT}, {ALPHA})",
         )
         names = ["va", "bound", "collisions"]
@@ -262,8 +250,8 @@ def test_dsmc_kernels_cuda_arithmetic_matches_cpu(tmp_path, same, dtype):
     else:
         call = (
             cells,
-            "dsmc_collide_inter(offsets_view, start_a_view, start_b_view, va_view, "
-            "vb_view, wa_view, wb_view, bound_view, weight_max_view, uniforms_view, "
+            "dsmc_collide_inter(candidates_view, start_a_view, start_b_view, va_view, "
+            f"vb_view, wa_view, wb_view, bound_view, weight_max_view, {SEED}, "
             f"collisions_view, 1.0, 3.0, {SIGMA_COEF}, {EXPONENT}, {ALPHA})",
         )
         names = ["va", "vb", "bound", "collisions"]

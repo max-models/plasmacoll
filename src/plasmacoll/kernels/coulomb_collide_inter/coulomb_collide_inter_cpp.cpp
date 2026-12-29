@@ -19,22 +19,21 @@ void coulomb_collide_inter(
     W* weights_b, const int64_t*,
     int64_t* order_a, const int64_t*,
     int64_t* order_b, const int64_t*,
-    double* uniforms, const int64_t* uniforms_shape,
+    int64_t seed,
     double mass_a,
     double mass_b,
     int64_t method) {
     using namespace plasmacoll;
     const Rows<S> va(velocities_a, velocities_a_shape), vb(velocities_b, velocities_b_shape);
-    const CoulombUniforms draws(uniforms, uniforms_shape);
 #pragma omp parallel for schedule(dynamic, 16)
     for (int64_t c = 0; c < coef_shape[0]; ++c) {
         const int64_t count_a = start_a[c + 1] - start_a[c];
         const int64_t count_b = start_b[c + 1] - start_b[c];
-        const int64_t slot = start_a[c] + start_b[c];
+        const CellDraws draws = make_draws(seed, c);
         int64_t* const cell_a = order_a + start_a[c];
         int64_t* const cell_b = order_b + start_b[c];
-        shuffle_cell(cell_a, draws.shuffle + slot, start_a[c], count_a);
-        shuffle_cell(cell_b, draws.shuffle + slot + count_a, start_b[c], count_b);
+        shuffle_cell(cell_a, draws, SHUFFLE_A, start_a[c], count_a);
+        shuffle_cell(cell_b, draws, SHUFFLE_B, start_b[c], count_b);
         if (count_a == 0 || count_b == 0 || coef[c] <= 0.0) continue;
         // every marker of the larger group gets a partner, reused in turn
         const int64_t pairs = std::max(count_a, count_b);
@@ -48,7 +47,7 @@ void coulomb_collide_inter(
         for (int64_t k = 0; k < pairs; ++k) {
             const int64_t ia = cell_a[k % count_a], ib = cell_b[k % count_b];
             coulomb_scatter(va, ia, weights_a[ia], vb, ib, weights_b[ib], mass_a, mass_b, scale,
-                            method, draws, slot + k);
+                            method, draws, k);
         }
     }
 }
