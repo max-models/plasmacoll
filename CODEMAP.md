@@ -61,6 +61,7 @@ src/plasmacoll/
     coulomb_collide_inter/ Coulomb pairs between species:  _cpp.cpp, _pyccel.py, _numpy.py, _cuda.cu
     coulomb_pair.cuh       pair scattering shared by the two Coulomb CUDA kernels
     cell_sums/             weight and velocity moments per cell: _cpp.cpp, _numpy.py (no CUDA)
+    landau_step/           the implicit Landau step of a cell: _cpp.cpp, _numpy.py (no CUDA)
     collision_math.cuh     cross sections, scattering angles, energy sharing (C++ and CUDA)
     react_cell.cuh         the reactions of one cell (C++ and CUDA, `react_collide`)
     draws.cuh              random numbers of the pair kernels (Philox of cunumpy, C++ and CUDA);

@@ -11,24 +11,21 @@ namespace plasmacoll {
 //
 // Inline and without branches, so that a loop with it is vectorised: the compilers do so for
 // std::exp only with a vector math library and flags of their own. exp(x) = 2^k exp(r) with
-// |r| <= ln(2) / 2, the series of exp(r) to r^13.
+// |r| <= ln(2) / 2, exp(r) by the polynomial of degree 10 of the smallest error, 4e-16.
 inline double exp_negative(double x) {
     const double bounded = x < -708.0 ? -708.0 : x;
     const double k = __builtin_floor(bounded * 1.4426950408889634 + 0.5);
     const double r = bounded - k * 0.693147180559945309417;
-    double sum = 1.0 / 6227020800.0;
-    sum = sum * r + 1.0 / 479001600.0;
-    sum = sum * r + 1.0 / 39916800.0;
-    sum = sum * r + 1.0 / 3628800.0;
-    sum = sum * r + 1.0 / 362880.0;
-    sum = sum * r + 1.0 / 40320.0;
-    sum = sum * r + 1.0 / 5040.0;
-    sum = sum * r + 1.0 / 720.0;
-    sum = sum * r + 1.0 / 120.0;
-    sum = sum * r + 1.0 / 24.0;
-    sum = sum * r + 1.0 / 6.0;
-    sum = sum * r + 0.5;
-    sum = sum * r + 1.0;
+    double sum = 2.7626371065696354e-07;
+    sum = sum * r + 2.764019739169484e-06;
+    sum = sum * r + 2.480150431378554e-05;
+    sum = sum * r + 0.00019841170230570286;
+    sum = sum * r + 0.001388888893251478;
+    sum = sum * r + 0.008333333385699212;
+    sum = sum * r + 0.041666666666573066;
+    sum = sum * r + 0.16666666666554314;
+    sum = sum * r + 0.5000000000000006;
+    sum = sum * r + 1.0000000000000067;
     sum = sum * r + 1.0;
     // 2^k from the exponent bits: k + 1023 in the low bits of the mantissa of 2^52 + ...
     const double shifted = k + (4503599627370496.0 + 1023.0);

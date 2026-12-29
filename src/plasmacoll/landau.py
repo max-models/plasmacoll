@@ -17,13 +17,15 @@ q_a^2 q_b^2 lnL / (8 pi eps0^2)`` and ``V`` the cell volume. ``Q u = 0`` keeps t
 the symmetry of a pair the momentum, and ``Q >= 0`` makes the entropy grow, in every cell
 and for any marker weights. The softening ``delta`` (a tenth of the Gaussian width by
 default) bounds the pull between markers close in velocity, which would otherwise stiffen
-the implicit step; it changes the rates by less than 0.1 %. The pair sums are direct, O(N^2) per cell;
-on the CPU with at least `CELLS_PER_THREAD` cells per OpenMP thread, the threads share the
-cells and each pair is evaluated once (about 1.6 times faster), else one thread per marker
-evaluates every pair twice. The Landau kernels build with ``-O3 -ffast-math`` (a
-``# cunumpy: flags`` line in their source): vectorised ``exp`` and sums,
-about 2 times faster again; ``PLASMACOLL_FLAGS=-march=native`` adds AVX for the machine at
-hand.
+the implicit step; it changes the rates by less than 0.1 %. The pair sums are direct, O(N^2) per cell.
+
+On the CPU the implicit step runs in one C++ kernel (``landau_step``), solver loop included: a
+thread takes a cell from its start to its converged end, evaluates each pair once, and keeps
+the density and score of a species that has moved by less than the tolerance since they were
+taken (cold ions settle before the electrons). With fewer than a cell per two threads, with the
+safeguarded solver, on the GPU and without a C++ compiler the same iteration runs in array
+operations on all cells at once, with kernels for the pair sums only: each pair once with at
+least `CELLS_PER_THREAD` cells per thread, else one thread per marker and every pair twice.
 
 Three time steps (``scheme``):
 
@@ -43,7 +45,8 @@ species sorted by cell (`CellMarkers.from_sorted`), and the same Coulomb logarit
 options. When MPI ranks share cells (``reduce``), each rank collides its own markers
 with the rate of the whole plasma, as the binary collisions do.
 
-The kernels are ``plasmacoll.kernels.landau_density``, ``landau_score`` and
+The kernels are ``plasmacoll.kernels.landau_step`` (C++, the whole implicit step; its NumPy
+version is the array operations of this module), ``landau_density``, ``landau_score`` and
 ``landau_drift`` (C++, Pyccel, NumPy and CUDA versions, one thread per marker), and
 ``landau_density_pairs``, ``landau_score_pairs`` and ``landau_drift_pairs`` (C++, Pyccel and
 NumPy, the threads sharing the cells, each pair once; the drifts of both species of a
@@ -89,6 +92,7 @@ from plasmacoll.kernels.landau_drift import kernel as _drift_kernel
 from plasmacoll.kernels.landau_drift_pairs import kernel as _drift_pairs_kernel
 from plasmacoll.kernels.landau_score import kernel as _score_kernel
 from plasmacoll.kernels.landau_score_pairs import kernel as _score_pairs_kernel
+from plasmacoll.kernels.landau_step import kernel as _step_kernel
 
 __all__ = [
     "ACCELERATION",
@@ -909,17 +913,18 @@ def _iterate(
     cond_max: float = ANDERSON_COND_MAX,
     growth: float = ANDERSON_GROWTH,
     max_rejects: int = ANDERSON_MAX_REJECTS,
-) -> tuple[list[Array], int, Array]:
+) -> tuple[list[Array], Array, Array]:
     """Solve the step by fixed-point iteration from ``current``, every cell on its own.
 
     A cell is finished when it has converged or when its change has not fallen for
     `STALL` iterations: its velocities are taken then. The finished cells leave the
     evaluations, at once or, where fewer cells would need the kernels that evaluate
-    every pair twice (`_pairwise`), when at most half of the cells are left. Returns the end velocities, the number of evaluations and the last change of
-    every cell in Gaussian widths, 0 where the cell converged.
+    every pair twice (`_pairwise`), when at most half of the cells are left. Returns the end velocities, the evaluations of every cell and its last change in
+    Gaussian widths, 0 where the cell converged.
     """
     result = [v.copy() for v in current]
     failure = xp.zeros(step.num_cells)
+    taken = xp.zeros(step.num_cells, dtype=xp.int64)
     cells = xp.arange(step.num_cells)
     index = [xp.arange(v.shape[1]) for v in current]
     previous = best = xp.full(step.num_cells, float("inf"))
@@ -955,6 +960,7 @@ def _iterate(
             done = xp.ones_like(done)
         done = done & ~finished
         if xp.any(done):
+            taken[cells[done]] = evaluations
             failure[cells[done]] = xp.where(converged, 0.0, change)[done]
             # the image, not the iterate: only the map keeps momentum to round-off
             for r, i, s, n in zip(result, index, step.species, new, strict=True):
@@ -1016,7 +1022,7 @@ def _iterate(
         else:
             current = image
             solver_converged = xp.zeros(step.num_cells, dtype=bool)
-    return result, evaluations, failure
+    return result, taken, failure
 
 
 def _implicit(
@@ -1036,10 +1042,10 @@ def _implicit(
     cond_max: float = ANDERSON_COND_MAX,
     growth: float = ANDERSON_GROWTH,
     max_rejects: int = ANDERSON_MAX_REJECTS,
-) -> tuple[int, float]:
-    """Move the markers by one implicit step; return the evaluations and the worst change.
+) -> tuple[Array, Array]:
+    """Move the markers by one implicit step; return the evaluations and last change per cell.
 
-    The change is 0 when every cell converged. The cells that do not converge (in
+    The change is 0 where the step converged. The cells that do not converge (in
     ``max_iterations``, or when their change has not fallen for `STALL` iterations) are
     taken again from their start as two half steps, at most ``halvings`` times over;
     the other cells keep their converged velocities. A cell with velocities or rates
@@ -1060,11 +1066,11 @@ def _implicit(
     )
     step.start_density, score = step.scores(start)
     moved = step.move(start, score)
-    evaluations = 1
+    evaluations = xp.ones(step.num_cells, dtype=xp.int64)
     if scheme == "explicit":
         for s, v in zip(species, moved, strict=True):
             s.velocities[...] = v
-        return evaluations, 0.0
+        return evaluations, xp.zeros(step.num_cells)
     blocks = _Blocks(step, start, score)
     kick = blocks.solve([v - v0 for v, v0 in zip(moved, start, strict=True)])
     current = [v0 + d for v0, d in zip(start, kick, strict=True)]
@@ -1079,15 +1085,15 @@ def _implicit(
         growth,
         max_rejects,
     )
-    evaluations += more
+    evaluations = evaluations + more
     for s, v in zip(species, end, strict=True):
         s.velocities[...] = v
     if halvings == 0:
-        return evaluations, float(xp.max(failure)) if failure.shape[0] else 0.0
+        return evaluations, failure
     # shorter steps do not help a cell whose rates are not numbers from the start
     lost = _cell_max(species, [1.0 * ~xp.all(xp.isfinite(v), axis=0) for v in moved])
     halved = (failure > 0.0) & (lost == 0.0)
-    change = float("inf") if xp.any(lost > 0.0) else 0.0
+    change = xp.where(lost > 0.0, float("inf"), 0.0)
     if not xp.any(halved):
         return evaluations, change
     # a marker too fast to resolve, e.g. a slow electron among ions: the cells that
@@ -1114,11 +1120,71 @@ def _implicit(
             growth,
             max_rejects,
         )
-        evaluations += more
-        change = max(change, worst)
+        evaluations[halved] += more
+        change[halved] = xp.maximum(change[halved], worst)
     for s, (part, i) in zip(species, parts, strict=True):
         s.velocities[:, i] = part.velocities
     return evaluations, change
+
+
+def _by_cell(cells: CellMarkers) -> bool:
+    """Return whether the implicit step runs cell by cell in the ``landau_step`` kernel.
+
+    It does on CPU arrays, unless there are fewer than half as many cells as threads:
+    then the threads share the markers of a cell (`_implicit`).
+    """
+    return (
+        isinstance(cells.velocities, np.ndarray) and 2 * cells.num_cells >= _threads()
+    )
+
+
+def _step_cells(
+    species: Sequence[CellMarkers],
+    coef: Array,
+    dt: float,
+    scheme: str,
+    widths: Sequence[Array],
+    alphas: Sequence[Array],
+    softening: float,
+    tolerance: float,
+    max_iterations: int,
+    acceleration: int,
+    halvings: int,
+) -> tuple[Array, Array]:
+    """Take the step of `_implicit` with the ``landau_step`` kernel, every cell on its own."""
+    a, b = species[0], species[-1]
+    changes = np.empty(a.num_cells)
+    evaluations = np.empty(a.num_cells, dtype=np.int64)
+    # one species: the arrays of the second are not read
+    other = np.empty((3, 0)) if len(species) == 1 else b.velocities
+    _run(
+        _step_kernel,
+        [a.velocities, other, changes, evaluations],
+        a.cell_start,
+        b.cell_start,
+        a.velocities,
+        other,
+        a.weights,
+        b.weights,
+        np.array([s.mass for s in species], dtype=float),
+        coef,
+        np.stack(widths),
+        np.stack(alphas),
+        np.array([dt, softening, tolerance, ROUND_OFF, MIN_DETERMINANT], dtype=float),
+        np.array(
+            [
+                scheme == "discrete_gradient",
+                max_iterations,
+                acceleration,
+                halvings,
+                STALL,
+            ],
+            dtype=np.int64,
+        ),
+        changes,
+        evaluations,
+    )
+    return evaluations, changes
 
 
 def _collide(
@@ -1143,7 +1209,7 @@ def _collide(
 
     ``pairs`` lists ``(i, j)``: species ``i`` collides with the markers of ``j`` with
     the per-cell coefficient ``coef`` (``c_ij`` over the cell volume). Returns the
-    number of evaluations of the bracket. The implicit steps solve for the end
+    most evaluations of the bracket in a cell. The implicit steps solve for the end
     velocities by fixed-point iteration, with Anderson's acceleration over the last
     ``acceleration`` iterates in every cell (none for 0); the cells that do not
     converge take two half steps instead, at most ``halvings`` times over.
@@ -1156,24 +1222,40 @@ def _collide(
         raise ValueError("an implicit step needs max_iterations of at least 2")
     if any(cells.weights.shape[0] == 0 for cells in species):
         return 0  # nothing to collide with, e.g. on a rank without markers
-    evaluations, change = _implicit(
-        species,
-        pairs,
-        coef,
-        dt,
-        scheme,
-        widths,
-        alphas,
-        softening,
-        tolerance,
-        max_iterations,
-        acceleration,
-        halvings,
-        solver,
-        cond_max,
-        growth,
-        max_rejects,
-    )
+    if scheme != "explicit" and solver == "original" and _by_cell(species[0]):
+        evaluations, changes = _step_cells(
+            species,
+            coef,
+            dt,
+            scheme,
+            widths,
+            alphas,
+            softening,
+            tolerance,
+            max_iterations,
+            acceleration,
+            halvings,
+        )
+    else:
+        evaluations, changes = _implicit(
+            species,
+            pairs,
+            coef,
+            dt,
+            scheme,
+            widths,
+            alphas,
+            softening,
+            tolerance,
+            max_iterations,
+            acceleration,
+            halvings,
+            solver,
+            cond_max,
+            growth,
+            max_rejects,
+        )
+    change = float(xp.max(changes))
     if change > 0.0:
         warnings.warn(
             f"the Landau step did not converge in {max_iterations} iterations"
@@ -1182,7 +1264,7 @@ def _collide(
             RuntimeWarning,
             stacklevel=4,
         )
-    return evaluations
+    return int(xp.max(evaluations))
 
 
 def _cell_coef(
@@ -1320,8 +1402,8 @@ def collide_intra(
         max_rejects: Rejected safeguarded steps before a cell falls back to Picard.
 
     Returns:
-        The number of evaluations of the bracket, also those that cover only the
-        cells still iterating or in half steps.
+        The evaluations of the bracket, half steps included, of the cell that took the
+        most.
 
     Raises:
         ValueError: If the velocities do not have three components, ``scheme`` is
@@ -1410,8 +1492,8 @@ def collide_inter(
         max_rejects: Rejected safeguarded steps before a cell falls back to Picard.
 
     Returns:
-        The number of evaluations of the bracket, also those that cover only the
-        cells still iterating or in half steps.
+        The evaluations of the bracket, half steps included, of the cell that took the
+        most.
 
     Raises:
         ValueError: If the velocities do not have three components, the species are

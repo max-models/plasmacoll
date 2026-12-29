@@ -25,6 +25,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
+- The implicit Landau step runs cell by cell in one C++ kernel (`landau_step`), solver loop and
+  half steps included, 1.7 to 6 times faster on four threads: 16 instead of 38 ms for the
+  electron and ion collisions of 8 cells of 250 markers per species. The velocities agree with the
+  array operations, which stay for the GPU, for fewer than a cell per two threads and for
+  `solver="safeguarded"`, to about 1e-9 Gaussian widths. `collide_intra` and `collide_inter`
+  return the evaluations of the cell that took the most.
 - `react` runs in compiled kernels (`cell_extremes`, `react_collide`), 11 to 20 times faster:
   4 instead of 70 ms for 2 x 300 000 markers and 6 900 events on four threads. CuPy markers stay on
   the GPU. Seeded runs change, and the new markers come cell by cell.
