@@ -63,6 +63,7 @@ src/plasmacoll/
     cell_sums/             weight and velocity moments per cell: _cpp.cpp, _numpy.py (no CUDA)
     landau_step/           the implicit Landau step of a cell: _cpp.cpp, _numpy.py (no CUDA)
     collision_math.cuh     cross sections, scattering angles, energy sharing (C++ and CUDA)
+    mcc_event.cuh          the kinematics of one Monte Carlo collision (C++ and CUDA)
     react_cell.cuh         the reactions of one cell (C++ and CUDA, `react_collide`)
     draws.cuh              random numbers of the pair kernels (Philox of cunumpy, C++ and CUDA);
                            philox_pyccel.py is the Pyccel one
@@ -139,11 +140,10 @@ file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_ref
    the kinematics in the centre-of-mass frame, returns an `MCCResult`. `collide_species`
    loops over species on `MarkerSet`s, removes consumed markers and adds the products only
    after all species have collided.
-6. **Compiled path.** In `collide`, if `kernel_plan(species)` is not None (backgrounds
-   without profiles, plain `CrossSection` tables, kinds elastic/excitation/backscatter
-   without products and self-ionization) and the environment variable
+6. **Compiled path.** In `collide`, if `kernel_plan(species)` is not None (plain
+   `CrossSection` tables, no watched process, no "rudd" sharing) and the environment variable
    `PLASMACOLL_MCC_KERNEL` is not `"0"`, `_collide_kernel` calls
-   `plasmacoll.kernels.mcc_collide.kernel` (CPU) or `_collide_kernel_device` (CuPy, CUDA).
+   `plasmacoll.kernels.mcc_collide.kernel` (C++ or CUDA), `_finish_kernel` makes the products.
    `_KernelPlan.build` (end of `mcc.py`) packs the processes into flat arrays. Otherwise the
    array-operation path in `mcc.py` runs. The kernel draws its own random numbers.
 7. **Kernels.** `kernels/__init__.py` makes `KERNEL_PACKAGE = cunumpy.kernels.KernelPackage(
@@ -174,9 +174,8 @@ sets (`argon`, `janev`, `hydrogen_elastic`, `hydrogen_beam_on_h2`), `surfaces`, 
   card), kinematics in `mcc.py` (`collide` and its helpers), and `boltzmann.py` (`_KINDS`)
   if electrons use it.
 - Change scattering angles -> `scattering_cosine` in `mcc.py` and the same model codes in
-  `kernels/mcc_collide/mcc_collide_cpp.cpp`, `mcc_collide_numpy.py` and `mcc_collide_cuda.cu`.
-- Change ionization energy sharing -> `mcc.py` and `kernels/mcc_collide/*` (EQUAL, UNIFORM,
-  OPAL codes).
+  `kernels/collision_math.cuh` (C++, CUDA) and `collision_math.py` (NumPy).
+- Change ionization energy sharing -> `mcc.py` and `kernels/collision_math.*`.
 - Why a species skips the compiled kernel -> `_KernelPlan.build` in `mcc.py`.
 - Null-collision bound, `bound_safety`, `num_bound_samples` -> `MonteCarloCollisions`
   init, `_running_frequency_bound`, `frequency_bound` in `mcc.py`.

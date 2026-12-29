@@ -6,6 +6,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- A boosted `stripping` process gave its electrons the full weight in every event, `boost` times
+  too much.
 - Monte Carlo collisions: a marker of total frequency `nu` collides with probability
   `1 - exp(-nu dt)` in a step, whatever the bound `nu_max`. Before it was
   `(1 - exp(-nu_max dt)) nu / nu_max`, so one fast marker took collisions from all the others:
@@ -31,6 +33,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   array operations, which stay for the GPU, for fewer than a cell per two threads and for
   `solver="safeguarded"`, to about 1e-9 Gaussian widths. `collide_intra` and `collide_inter`
   return the evaluations of the cell that took the most.
+- The compiled Monte Carlo kernel collides with every kind of process, also with several ion
+  species, boosted processes and excited states: 2 to 4 times faster than the array operations
+  that these species took before. Only watched processes, the `"rudd"` sharing and cross sections
+  other than `CrossSection` still take those. Seeded runs of these species change.
+- Velocities stored as `(N, 3)` are no longer copied for the Monte Carlo kernels: 5 times faster
+  steps with few collisions. `max_squared_speed` and `mcc_collide` take the `stride` of the
+  components, `mcc_collide` records its events in one format for all products.
 - `react` runs in compiled kernels (`cell_extremes`, `react_collide`), 11 to 20 times faster:
   4 instead of 70 ms for 2 x 300 000 markers and 6 900 events on four threads. CuPy markers stay on
   the GPU. Seeded runs change, and the new markers come cell by cell.

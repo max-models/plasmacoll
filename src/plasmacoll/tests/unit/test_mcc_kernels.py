@@ -17,6 +17,7 @@ from plasmacoll.background import FunctionProfile, NeutralBackground, Profile
 from plasmacoll.kernels.max_squared_speed import kernel as MAX_SQUARED_SPEED
 from plasmacoll.kernels.mcc_collide import kernel as MCC_COLLIDE
 from plasmacoll.mcc import _geometric_candidates
+from plasmacoll.process import PROCESS_KINDS
 from plasmacoll.tests.unit._helpers import M_E, M_HE
 
 #: The density and thermal factors of two backgrounds without a profile.
@@ -53,103 +54,236 @@ def _operator(scattering: str, sharing: str) -> MonteCarloCollisions:
     )  # fmt: skip
 
 
-@pytest.mark.parametrize("scattering", ["isotropic", "vahedi_surendra", "okhrimovskyy"])
-@pytest.mark.parametrize("sharing", ["equal", "uniform", "opal"])
-def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> None:
-    """The C++ and the NumPy version give the same step."""
-    mcc = _operator(scattering, sharing)
-    plan = mcc.kernel_plan("e")
-    assert plan is not None
-    rng = np.random.default_rng(1)
-    num, num_candidates = 500, 200
-    start = rng.standard_normal((3, num)) * 3.0e6
-    weights = rng.uniform(0.5, 1.5, num)
-    candidates = np.sort(rng.choice(num, num_candidates, replace=False)).astype(
-        np.int64
-    )
-    fastest = float(np.sqrt(np.max(np.sum(start**2, axis=0)))) + 1.0e5
-    nu_max = mcc.frequency_bound("e", fastest)
-    dt = 0.7 / nu_max
-    outputs = {}
-    for implementation in ("cpp", "numpy"):
-        velocities = start.copy()
-        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
-        weight_sums = np.zeros(plan.num_processes)
-        parents = np.empty(num_candidates, dtype=np.int64)
-        electrons = np.empty((3, num_candidates))
-        ions = np.empty((3, num_candidates))
-        energy = np.zeros(1)
-        with xp.kernels.use_host_kernel_implementation(implementation):
-            MCC_COLLIDE(
-                velocities[0], velocities[1], velocities[2], weights, candidates,
-                SEED, -1.0, UNIFORM_GAS, UNIFORM_GAS, nu_max, dt, M_E, *plan.arguments,
-                counts, weight_sums, parents, electrons, ions, energy,
-            )  # fmt: skip
-        made = counts[-1]
-        outputs[implementation] = (
-            velocities,
-            counts,
-            weight_sums,
-            parents[:made],
-            electrons[:, :made],
-            ions[:, :made],
-            energy,
-        )
-    for compiled, python in zip(outputs["cpp"], outputs["numpy"], strict=True):
-        np.testing.assert_allclose(compiled, python, rtol=1.0e-12, atol=0.0)
-    counts = outputs["cpp"][1]
-    assert counts[:4].min() > 0  # every process happened
-    assert outputs["cpp"][2].min() > 0  # their weights summed
-    assert counts[-2] == 0  # no bound violation under the operator's bound
+class _Step:
+    """The outputs of one call of the kernel, the events by marker."""
 
-
-def _run_versions(
-    mcc, start, weights, alive, candidates, stratum, density, thermal, nu_max, dt
-):
-    """The step of the NumPy, the C++ and the emulated CUDA kernel, products by parent."""
-    plan = mcc.kernel_plan("e")
-    assert plan is not None
-    outputs = {}
-    for name in ("numpy", "cpp", "cuda"):
-        rows = start.copy()
-        # the CUDA kernel skips the dead candidates, the others do not get them
-        columns = slice(None) if name == "cuda" else alive[candidates]
-        chosen = candidates[columns]
-        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
-        weight_sums = np.zeros(plan.num_processes)
-        parents = np.empty(chosen.size, dtype=np.int64)
-        electrons, ions = np.empty((3, chosen.size)), np.empty((3, chosen.size))
-        energy = np.zeros(1)
+    def __init__(
+        self, plan, name, start, weights, alive, chosen, gas, nu_max, dt, **options
+    ):
+        stride, stratum = options.get("stride", 1), options.get("stratum", -1.0)
+        size, num = chosen.size, plan.num_processes
+        if stride == 3:
+            flat = np.ascontiguousarray(start.T).reshape(-1)
+            rows = [flat[axis:] for axis in range(3)]
+        else:
+            flat = start.copy()
+            rows = list(flat)
+        self.counts = np.zeros(2 * num + 3, dtype=np.int64)
+        self.weight_sums, self.energy = np.zeros(num), np.zeros(1)
+        markers, codes = np.empty(size, dtype=np.int64), np.empty(size, dtype=np.int64)
+        velocities = np.empty((9, size))
         arguments = (
-            rows[0], rows[1], rows[2], weights, chosen,
-            SEED, stratum,
-            np.ascontiguousarray(density[:, columns]) if density.size else density,
-            np.ascontiguousarray(thermal[:, columns]) if thermal.size else thermal,
-            nu_max, dt, M_E, *plan.arguments,
-            counts, weight_sums, parents, electrons, ions, energy,
+            *rows, stride, weights, chosen, SEED, stratum, *gas, nu_max, dt, M_E,
+            *plan.arguments, self.counts, self.weight_sums, markers, codes, velocities,
+            self.energy,
         )  # fmt: skip
         if name == "cuda":
-            if emulation_compiler() is None:
-                continue
             device: Any = MCC_COLLIDE.cuda_kernel
             emulate_cuda_kernel(
                 device.instantiate(Real=start.dtype.type),
                 *arguments,
                 alive.view(np.int8),
-                n_threads=chosen.size,
+                n_threads=size,
             )
         else:
             host: Any = MCC_COLLIDE.host_kernel
             assert host.kernel.get(name) is not None
             with xp.kernels.use_host_kernel_implementation(name):
                 MCC_COLLIDE(*arguments)
-        made = counts[-1]
-        order = np.argsort(parents[:made])
-        outputs[name] = (
-            rows, counts, weight_sums, parents[:made][order],
-            electrons[:, :made][:, order], ions[:, :made][:, order], energy,
-        )  # fmt: skip
-    return outputs
+        made = self.counts[num + 2]
+        order = np.argsort(markers[:made])
+        self.start = start
+        self.velocities = flat.reshape(-1, 3).T if stride == 3 else flat
+        self.markers, self.codes = markers[order], codes[order]
+        self.events = velocities[:, order]
+
+    def compare(self, other, tolerance, single=1.0e-6) -> None:
+        """Assert that two steps agree."""
+        for name in ("counts", "markers", "codes"):
+            np.testing.assert_array_equal(getattr(self, name), getattr(other, name))
+        for name in ("velocities", "weight_sums", "events", "energy"):
+            values, expected = getattr(self, name), getattr(other, name)
+            atol = np.abs(expected).max(initial=0.0) * tolerance
+            if values.dtype == np.float32:
+                atol *= single / tolerance
+            np.testing.assert_allclose(
+                values, expected, rtol=0, atol=atol, err_msg=name
+            )
+
+
+#: The versions that run here.
+VERSIONS = ("numpy", "cpp", *(("cuda",) if emulation_compiler() is not None else ()))
+
+
+def _collided(mcc, num=500, num_candidates=200, bound=0.7, dtype=float, **options):
+    """The step of every version for random markers."""
+    plan = mcc.kernel_plan("e")
+    assert plan is not None
+    rng = np.random.default_rng(1)
+    start = (rng.standard_normal((3, num)) * 3.0e6).astype(dtype)
+    candidates = np.sort(rng.choice(num, num_candidates, replace=False))
+    fastest = float(np.sqrt(np.max(np.sum(start.astype(float) ** 2, axis=0)))) + 1.0e5
+    nu_max = mcc.frequency_bound("e", fastest)
+    gas = (np.empty((len(plan.backgrounds), 0)),) * 2
+    return {
+        name: _Step(
+            plan, name, start, np.linspace(0.5, 1.5, num),
+            np.ones(num, dtype=bool), candidates, options.pop("gas", gas), nu_max,
+            bound / nu_max, **options,
+        )
+        for name in VERSIONS
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("scattering", ["isotropic", "vahedi_surendra", "okhrimovskyy"])
+@pytest.mark.parametrize("sharing", ["equal", "uniform", "opal"])
+def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> None:
+    """The versions give the same step."""
+    steps = _collided(_operator(scattering, sharing))
+    counts = steps["cpp"].counts
+    assert counts[:4].min() > 0  # every process happened
+    assert steps["cpp"].weight_sums.min() > 0  # their weights summed
+    assert counts[5] == 0  # no bound violation under the operator's bound
+    assert counts[6] == counts[2]  # the ionizations are recorded
+    for step in steps.values():
+        step.compare(steps["numpy"], 1.0e-12)
+
+
+#: Every kind: its products and what else it needs.
+KIND_OPTIONS: dict[str, dict[str, Any]] = {
+    "elastic": {},
+    "backscatter": {"products": {"neutral": "atom"}},
+    "excitation": {"energy_loss": 5.0, "upper_state": "B"},
+    "superelastic": {"energy_loss": 5.0},
+    "dissociation": {"energy_loss": 5.0, "products": {"fragment": "atom"}},
+    "ionization": {"energy_loss": 9.0, "products": {"electron": "e", "ion": "ion"}},
+    "dissociative_ionization": {
+        "energy_loss": 9.0,
+        "products": {"electron": "light", "ion": "ion", "fragment": "atom"},
+        "energy_sharing": "opal",
+        "sharing_energy": 6.0,
+    },
+    "attachment": {"products": {"negative_ion": "ion"}},
+    "dissociative_attachment": {"products": {"negative_ion": "ion", "fragment": "atom"}},
+    "charge_transfer": {"products": {"ion": "ion", "neutral": "atom"}},
+    "detachment": {"energy_loss": 0.8, "products": {"electron": "light"}},
+    "stripping": {
+        "products": {"projectile": "atom", "electron": "light", "ion": "ion"},
+        "charge_change": 2,
+    },
+    "beam_ionization": {
+        "products": {"ion": "ion", "electron": "light"}, "sharing_energy": 7.0
+    },
+    "recombination": {"products": {"neutral": "atom"}},
+    "dissociative_recombination": {
+        "products": {"fragment": "atom", "partner_fragment": "ion"}, "energy_release": 3.0
+    },
+    "three_body_recombination": {"products": {"neutral": "atom"}, "third_body": "B"},
+}  # fmt: skip
+
+
+def _operator_of(kind: str, boost: float = 1.0, **options: Any) -> MonteCarloCollisions:
+    """Two processes, the second of ``kind``, with a species of its own mass per product."""
+    sigma = 3.0e-20 / (1.0e20 if kind == "three_body_recombination" else 1.0)
+    settings = {"scattering": "vahedi_surendra", **KIND_OPTIONS[kind]}
+    return MonteCarloCollisions(
+        species_masses={"e": M_E, "light": 0.5 * M_E, "ion": M_HE, "atom": 0.4 * M_HE},
+        backgrounds=[
+            NeutralBackground("A", 1.0e20, 2.0, M_HE, drift=(1.0e4, 0.0, -2.0e4)),
+            NeutralBackground("B", 1.0e20, 1.0, 0.7 * M_HE),
+        ],
+        processes={
+            "e": [
+                CollisionProcess("elastic", "B", CrossSection.constant(1.0e-20)),
+                CollisionProcess(
+                    kind, "A", CrossSection.constant(sigma), name="it", boost=boost,
+                    **settings,
+                ),
+            ],
+        },
+        seed=0,
+        max_collision_probability=1.0,
+        **options,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("kind", PROCESS_KINDS)
+def test_the_versions_agree_for_every_kind(kind, dtype) -> None:
+    """Every kind, unboosted for (N, 3) markers and boosted for component rows."""
+    products = "products" in KIND_OPTIONS[kind]
+    for boost, stride in ((1.0, 3), (3.0 if products else 1.0, 1)):
+        mcc = _operator_of(kind, boost)
+        steps = _collided(mcc, dtype=dtype, bound=2.0, stride=stride)
+        reference = steps["numpy"]
+        num = reference.weight_sums.size  # three with the inverse of an excitation
+        real, forced = reference.counts[1], reference.counts[num + 4]
+        assert real > 10
+        assert (forced > 10) == (boost > 1.0)
+        recorded = (
+            0 if kind == "elastic" else real + forced + (num == 3) * reference.counts[2]
+        )
+        assert reference.counts[num + 2] == recorded
+        for step in steps.values():
+            step.compare(reference, 1.0e-12)
+
+
+@pytest.mark.parametrize("kind", PROCESS_KINDS)
+@pytest.mark.parametrize("boost", [1.0, 3.0])
+def test_the_kernel_gives_the_statistics_of_the_array_operations(kind, boost) -> None:
+    """The rates, and the weight, momentum and energy of all that a step makes."""
+    if boost > 1.0 and "products" not in KIND_OPTIONS[kind]:
+        pytest.skip("boosted processes have products")
+    count = 60_000
+    rng = np.random.default_rng(7)
+    start = rng.standard_normal((count, 3)) * 1.5e6 + [1.0e6, 0.0, 0.0]
+    weights = rng.uniform(0.5, 1.5, count)
+    seen = []
+    for use_kernel in (True, False):
+        mcc = _operator_of(kind, boost, use_kernel=use_kernel)
+        result = mcc.collide(
+            "e", xp.zeros((count, 1)), xp.asarray(start), xp.asarray(weights), 3.0e-8
+        )
+        made = result.diagnostics
+        moments = {
+            "count": [made.counts["it"], made.counts["it"]],
+            "forced": [made.forced.get("it", 0)] * 2,
+            "removed": [int(xp.count_nonzero(result.removed))] * 2,
+        }
+        kept = xp.to_numpy(weights * ~xp.to_numpy(result.removed))
+        new = xp.to_numpy(result.velocities)
+        batches = {"incident": [(kept, new)]}
+        for name in ("created", "consumed", "excited", "deexcited", "recombined"):
+            for species, made_of in getattr(result, name).items():
+                batches[f"{name} {species}"] = [
+                    (xp.to_numpy(m.weights), xp.to_numpy(m.velocities)) for m in made_of
+                ]
+        energies = 0.0
+        for name, batch in batches.items():
+            w = np.concatenate([part[0] for part in batch])
+            v = np.concatenate([part[1] for part in batch])
+            for label, values in (
+                ("weight", w),
+                ("momentum", w * v[:, 0]),
+                ("energy", w * np.sum(v**2, axis=1)),
+            ):
+                moments[f"{name} {label}"] = [np.sum(values), np.sum(values**2)]
+            species = name.split()[-1]
+            if name == "incident" or name.startswith("created"):
+                mass = mcc.species_masses["e" if name == "incident" else species]
+                energies += 0.5 * mass * np.sum(w * np.sum(v**2, axis=1))
+        # the energy change is that of all the markers
+        energies -= 0.5 * M_E * np.sum(weights * np.sum(start**2, axis=1))
+        scale = 0.5 * M_E * np.sum(weights * np.sum(start**2, axis=1))
+        assert made.energy_change == pytest.approx(
+            energies, abs=1.0e-9 * scale, rel=1e-6
+        )
+        seen.append(moments)
+    kernel, arrays = seen
+    assert kernel.keys() == arrays.keys()
+    for name, (value, variance) in kernel.items():
+        spread = np.sqrt(variance + arrays[name][1])
+        assert abs(value - arrays[name][0]) <= 4.5 * spread, name
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -159,6 +293,8 @@ def _run_versions(
 def test_the_versions_agree(dtype, bound, profiled, stratum) -> None:
     """C++, NumPy and the emulated CUDA kernel, with dead, slow and too fast markers."""
     mcc = _operator("vahedi_surendra", "opal")
+    plan = mcc.kernel_plan("e")
+    assert plan is not None
     rng = np.random.default_rng(8)
     num, num_candidates = 1000, 600
     start = (rng.standard_normal((3, num)) * 3.0e6).astype(dtype)
@@ -166,31 +302,30 @@ def test_the_versions_agree(dtype, bound, profiled, stratum) -> None:
     # the stratum goes by the place among the candidates, which the dead ones change
     alive = (rng.random(num) < 0.8) | (stratum >= 0.0)
     candidates = np.sort(rng.choice(num, num_candidates, replace=False))
+    weights = rng.uniform(0.5, 1.5, num)
     # a third of the markers lie above this bound, some of them far above it
     nu_max = 0.6 * mcc.frequency_bound("e", 4.0e6)
     factors = rng.uniform(0.3, 1.0, (2, num_candidates))
-    outputs = _run_versions(
-        mcc,
-        start,
-        rng.uniform(0.5, 1.5, num),
-        alive,
-        candidates.astype(np.int64),
-        stratum,
+    gas = (
         factors if profiled in ("density", "both") else UNIFORM_GAS,
-        factors[::-1] if profiled in ("thermal", "both") else UNIFORM_GAS,
-        nu_max,
-        bound / nu_max,
+        factors[::-1].copy() if profiled in ("thermal", "both") else UNIFORM_GAS,
     )
-    reference = outputs["numpy"]
-    assert reference[1][:4].min() > 0  # every process
-    assert reference[1][-2] > 100  # bound violations
+    steps = {}
+    for name in VERSIONS:
+        # the CUDA kernel skips the dead candidates, the others do not get them
+        columns = slice(None) if name == "cuda" else alive[candidates]
+        local = [np.ascontiguousarray(g[:, columns]) if g.size else g for g in gas]
+        steps[name] = _Step(
+            plan, name, start, weights, alive, candidates[columns], local, nu_max,
+            bound / nu_max, stratum=stratum,
+        )  # fmt: skip
+    reference = steps["numpy"]
+    assert reference.counts[:4].min() > 0  # every process
+    assert reference.counts[5] > 100  # bound violations
     if bound < 1.0:
-        assert reference[1][-3] > 0  # null collisions
-    for values_of in outputs.values():
-        for values, expected in zip(values_of, reference, strict=True):
-            scale = np.abs(expected).max(initial=0.0)
-            tolerance = 1.0e-6 if values.dtype == np.float32 else 1.0e-11
-            np.testing.assert_allclose(values, expected, rtol=0, atol=tolerance * scale)
+        assert reference.counts[4] > 0  # null collisions
+    for step in steps.values():
+        step.compare(reference, 1.0e-11)
 
 
 def test_the_gaps_of_a_tiny_probability_do_not_overflow() -> None:
@@ -200,19 +335,22 @@ def test_the_gaps_of_a_tiny_probability_do_not_overflow() -> None:
             assert _geometric_candidates(rng, 1000, probability).size == 0
 
 
+@pytest.mark.parametrize("stride", [1, 3])
 @pytest.mark.parametrize("count", [1, 1001, 50001])
-def test_max_squared_speed_kernel_matches_numpy(count) -> None:
+def test_max_squared_speed_kernel_matches_numpy(count, stride) -> None:
     """Serial and (above 20 000 markers) split over the threads: the same maximum."""
     rng = np.random.default_rng(2)
     rows = rng.standard_normal((3, count))
     rows[:, count // 3] *= 10.0  # the fastest marker inside a chunk, not at its end
+    flat = np.ascontiguousarray(rows.T).reshape(-1)
+    parts = [flat[axis:] for axis in range(3)] if stride == 3 else list(rows)
     values = []
     for implementation in ("cpp", "pyccel", "numpy"):
         host: Any = MAX_SQUARED_SPEED.host_kernel
         assert host.kernel.get(implementation) is not None
         result = np.zeros(1)
         with xp.kernels.use_host_kernel_implementation(implementation):
-            MAX_SQUARED_SPEED(rows[0], rows[1], rows[2], result)
+            MAX_SQUARED_SPEED(*parts, stride, result)
         values.append(float(result[0]))
     expected = float(np.max(np.sum(rows**2, axis=0)))
     assert values == pytest.approx([expected] * 3, rel=1.0e-14)
@@ -227,44 +365,23 @@ def test_mcc_kernel_takes_float32_velocities() -> None:
     mcc = _operator("vahedi_surendra", "uniform")
     plan = mcc.kernel_plan("e")
     assert plan is not None
-    rng = np.random.default_rng(4)
-    num, num_candidates = 500, 200
-    start = (rng.standard_normal((3, num)) * 3.0e6).astype(np.float32)
-    weights = rng.uniform(0.5, 1.5, num)
-    candidates = np.sort(rng.choice(num, num_candidates, replace=False)).astype(
-        np.int64
-    )
+    single = _collided(mcc, dtype=np.float32)["cpp"]
+    start = single.start.astype(float)
     nu_max = mcc.frequency_bound(
-        "e", float(np.sqrt(np.max(np.sum(start**2.0, axis=0)))) + 1e5
+        "e", float(np.sqrt(np.max(np.sum(start**2, axis=0)))) + 1.0e5
     )
-    dt = 0.7 / nu_max
-    results = {}
-    for dtype in (np.float32, np.float64):
-        velocities = start.astype(dtype)
-        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
-        weight_sums = np.zeros(plan.num_processes)
-        parents = np.empty(num_candidates, dtype=np.int64)
-        electrons, ions = np.empty((3, num_candidates)), np.empty((3, num_candidates))
-        energy = np.zeros(1)
-        MCC_COLLIDE(
-            velocities[0], velocities[1], velocities[2], weights, candidates,
-            SEED, -1.0, UNIFORM_GAS, UNIFORM_GAS, nu_max, dt, M_E, *plan.arguments,
-            counts, weight_sums, parents, electrons, ions, energy,
-        )  # fmt: skip
-        made = counts[-1]
-        results[dtype] = (velocities, counts, electrons[:, :made], energy, weight_sums)
-    single, double = results[np.float32], results[np.float64]
-    assert single[0].dtype == np.float32
-    np.testing.assert_allclose(single[0], double[0].astype(np.float32), rtol=1e-6)
-    np.testing.assert_array_equal(single[1], double[1])
-    np.testing.assert_allclose(single[2], double[2], rtol=1e-12)
-    np.testing.assert_allclose(single[3], double[3], rtol=1e-6)
-    np.testing.assert_array_equal(single[4], double[4])
+    rng = np.random.default_rng(1)
+    rng.standard_normal(start.shape)
+    chosen = np.sort(rng.choice(start.shape[1], 200, replace=False))
+    double = _Step(
+        plan, "cpp", start, np.linspace(0.5, 1.5, start.shape[1]), None, chosen,
+        (UNIFORM_GAS, UNIFORM_GAS), nu_max, 0.7 / nu_max,
+    )  # fmt: skip
+    assert single.velocities.dtype == np.float32
+    single.compare(double, 1.0e-12)
     largest = np.zeros(1)
-    MAX_SQUARED_SPEED(start[0], start[1], start[2], largest)
-    assert largest[0] == pytest.approx(
-        float(np.max(np.sum(start.astype(float) ** 2, axis=0)))
-    )
+    MAX_SQUARED_SPEED(*single.start, 1, largest)
+    assert largest[0] == pytest.approx(float(np.max(np.sum(start**2, axis=0))))
 
 
 def test_geometric_candidates_are_bernoulli_draws() -> None:
@@ -291,7 +408,7 @@ def test_geometric_candidates_are_bernoulli_draws() -> None:
 
 
 def test_the_kernel_plan_leaves_the_other_cases_to_the_array_operations() -> None:
-    """Products the kernel does not make and other kinds: no plan; profiles have one."""
+    """Watched processes and other cross sections: no plan; profiles have one."""
     elastic = CrossSection([0.0, 100.0], [1.0e-20, 1.0e-20])
 
     class Step(Profile):
@@ -300,12 +417,13 @@ def test_the_kernel_plan_leaves_the_other_cases_to_the_array_operations() -> Non
         def __call__(self, positions):
             return xp.ones(positions.shape[0])
 
-    def plan(process, background=None):
+    def plan(process, background=None, **options):
         background = background or NeutralBackground("gas", 1.0e20, 0.025, M_HE)
         return MonteCarloCollisions(
             species_masses={"e": M_E, "ion": M_HE, "neg": M_HE},
             backgrounds=[background],
             processes={"e": [process]},
+            **options,
         ).kernel_plan("e")
 
     assert plan(CollisionProcess("elastic", "gas", elastic)) is not None
@@ -318,14 +436,17 @@ def test_the_kernel_plan_leaves_the_other_cases_to_the_array_operations() -> Non
         )
         is not None
     )
-    assert (
-        plan(
-            CollisionProcess(
-                "attachment", "gas", elastic, products={"negative_ion": "neg"}
-            )
-        )
-        is None
+    attaching = CollisionProcess(
+        "attachment", "gas", elastic, products={"negative_ion": "neg"}
     )
+    assert plan(attaching) is not None
+    assert plan(attaching, scores=("attachment:gas",)) is None
+
+    class Other(CrossSection):
+        """Not the table the kernel reads."""
+
+    other = Other([0.0, 100.0], [1.0e-20, 1.0e-20])
+    assert plan(CollisionProcess("elastic", "gas", other)) is None
 
 
 @pytest.mark.parametrize(("num", "expected"), [(62, True), (63, False)])
@@ -397,3 +518,20 @@ def test_profiles_give_the_local_rate_and_temperature(use_kernel: bool) -> None:
     # <g^2> of the partners that collide, with the rate as weight: 4 v_th^2
     energy = speed2.sum(axis=1) / hits / (4.0 * gas.thermal_speed**2)
     assert energy == pytest.approx([1.0, 0.25], rel=0.05)
+
+
+@pytest.mark.parametrize("use_kernel", [True, False])
+@pytest.mark.parametrize("boost", [1.0, 4.0])
+def test_stripping_releases_its_electrons_with_every_projectile(use_kernel, boost):
+    """Two electrons per projectile, also when most events are forced ones."""
+    mcc = _operator_of("stripping", boost, use_kernel=use_kernel)
+    velocities = xp.ones((5000, 3)) * 1.0e6
+    created = mcc.collide(
+        "e", xp.zeros((5000, 1)), velocities, xp.ones(5000), 3.0e-8
+    ).created  # fmt: skip
+    projectiles, electrons = (
+        sum(float(xp.sum(batch.weights)) for batch in created[name])
+        for name in ("atom", "light")
+    )
+    assert projectiles > 100.0
+    assert electrons == pytest.approx(2.0 * projectiles)

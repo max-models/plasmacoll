@@ -27,29 +27,37 @@ MIN_PARALLEL_MARKERS = 20000
 CHUNKS = 64
 
 
-def _chunk_max(vx: "S[:]", vy: "S[:]", vz: "S[:]", chunk: int, size: int) -> float:
+def _chunk_max(
+    vx: "S[:]", vy: "S[:]", vz: "S[:]", stride: int, chunk: int, size: int
+) -> float:
     """Return the largest squared speed of chunk ``chunk`` of ``size`` markers (0 for none).
 
     A conditional expression, not ``max`` (a call in Pyccel's C), and no branch.
     """
-    num_markers = vx.shape[0]
+    num_markers = (vx.shape[0] + stride - 1) // stride
     first = chunk * size
     last = first + size
     if last > num_markers:
         last = num_markers
     largest = 0.0
     for i in range(first, last):
-        x = float(vx[i])
-        y = float(vy[i])
-        z = float(vz[i])
+        x = float(vx[i * stride])
+        y = float(vy[i * stride])
+        z = float(vz[i * stride])
         square = x * x + y * y + z * z
         largest = square if square > largest else largest  # noqa: FURB136
     return largest
 
 
-def max_squared_speed(vx: "S[:]", vy: "S[:]", vz: "S[:]", result: "float[:]") -> None:
-    """Write ``max(vx^2 + vy^2 + vz^2)`` (0 for no markers) to ``result[0]``."""
-    num_markers = vx.shape[0]
+def max_squared_speed(
+    vx: "S[:]", vy: "S[:]", vz: "S[:]", stride: int, result: "float[:]"
+) -> None:
+    """Write ``max(vx^2 + vy^2 + vz^2)`` (0 for no markers) to ``result[0]``.
+
+    Marker ``i`` has the elements ``i * stride``: 1 for component rows, 3 for markers
+    stored as ``(N, 3)``, whose three arrays start one element apart.
+    """
+    num_markers = (vx.shape[0] + stride - 1) // stride
     num_chunks = CHUNKS
     if num_markers < MIN_PARALLEL_MARKERS:
         num_chunks = 1
@@ -59,7 +67,7 @@ def max_squared_speed(vx: "S[:]", vy: "S[:]", vz: "S[:]", result: "float[:]") ->
     #$ omp parallel for schedule(static)
     # fmt: on
     for chunk in range(num_chunks):
-        partial[chunk] = _chunk_max(vx, vy, vz, chunk, size)
+        partial[chunk] = _chunk_max(vx, vy, vz, stride, chunk, size)
     largest = 0.0
     for chunk in range(num_chunks):
         largest = partial[chunk] if partial[chunk] > largest else largest  # noqa: FURB136
