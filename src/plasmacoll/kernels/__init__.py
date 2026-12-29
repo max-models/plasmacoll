@@ -15,6 +15,11 @@ host version otherwise (see `cunumpy.kernels.KernelPackage`). The builds are
 kept under ``PLASMACOLL_KERNEL_CACHE`` (default ``~/.cache/plasmacoll/kernels``;
 ``PLASMACOLL_OPENMP=0`` builds serial). Importing a kernel needs neither a compiler nor CuPy.
 
+The kernels that need random numbers draw them where they are used, as a function of a
+``seed`` argument (one per call, `plasmacoll.mcc.draw_seed`), the cell or marker, and a
+counter: all versions draw the same ones, whatever the number of threads (``draws.cuh``,
+``philox_pyccel.py``).
+
 The kernels include those of the binary Coulomb collisions (`plasmacoll.coulomb`):
 ``coulomb_collide_intra`` and ``coulomb_collide_inter``, with the pair scattering of
 their CUDA versions in ``coulomb_pair.cuh``; those of the Landau collisions
@@ -28,3 +33,7 @@ import cunumpy as xp
 
 #: The build cache and launch options of plasmacoll's kernels.
 KERNEL_PACKAGE = xp.kernels.KernelPackage("plasmacoll")
+
+#: Where a C++ version that draws random numbers finds its headers: plasmacoll's and
+#: ``cunumpy/random.cuh``.
+RANDOM_HEADERS = (*xp.kernels.source_roots("plasmacoll"), xp.cuda.cuda_include_dir())

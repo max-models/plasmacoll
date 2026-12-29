@@ -73,7 +73,7 @@ from plasmacoll.constants import (
 from plasmacoll.kernels.cell_sums import kernel as _cell_sums_kernel
 from plasmacoll.kernels.coulomb_collide_inter import kernel as _inter_kernel
 from plasmacoll.kernels.coulomb_collide_intra import kernel as _intra_kernel
-from plasmacoll.mcc import make_rng
+from plasmacoll.mcc import draw_seed, make_rng
 
 __all__ = [
     "METHODS",
@@ -456,13 +456,6 @@ class CellMarkers:
         return xp.maximum(temperature, floor)
 
 
-def _uniforms(count: int, rng: Any) -> Array:
-    """Return ``(5, count)`` uniforms: row 0 in [0, 1), the Box-Muller/Nanbu row 1 in (0, 1]."""
-    values = xp.asarray(rng.random((5, count)))
-    values[1] = 1.0 - values[1]
-    return values
-
-
 def _cell_log(
     a: CellMarkers,
     b: CellMarkers,
@@ -560,7 +553,7 @@ def collide_intra(
         cells.velocities,
         cells.weights,
         order,
-        _uniforms(num, _rng(rng)),
+        draw_seed(_rng(rng)),
         float(cells.mass),
         METHODS[method],
     )
@@ -621,7 +614,7 @@ def collide_inter(
         b.weights,
         xp.empty(num_a, dtype=xp.int64),
         xp.empty(num_b, dtype=xp.int64),
-        _uniforms(num_a + num_b, _rng(rng)),
+        draw_seed(_rng(rng)),
         float(a.mass),
         float(b.mass),
         METHODS[method],

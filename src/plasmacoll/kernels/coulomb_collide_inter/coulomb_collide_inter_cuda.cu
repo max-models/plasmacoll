@@ -21,7 +21,7 @@ void coulomb_collide_inter(
     Array1D<Weight> weights_b,
     Array1D<long long> order_a,
     Array1D<long long> order_b,
-    Array2D<double> uniforms,
+    long long seed,
     double mass_a,
     double mass_b,
     long long method
@@ -30,9 +30,9 @@ void coulomb_collide_inter(
     if (cell >= coef.shape[0]) return;
     const long long first_a = start_a(cell), count_a = start_a(cell + 1) - first_a;
     const long long first_b = start_b(cell), count_b = start_b(cell + 1) - first_b;
-    const long long slot = first_a + first_b;
-    coulomb_shuffle(order_a, uniforms, first_a, slot, count_a);
-    coulomb_shuffle(order_b, uniforms, first_b, slot + count_a, count_b);
+    const CellDraws draws = make_draws(seed, cell);
+    coulomb_shuffle(order_a, draws, SHUFFLE_A, first_a, count_a);
+    coulomb_shuffle(order_b, draws, SHUFFLE_B, first_b, count_b);
     if (count_a == 0 || count_b == 0 || coef(cell) <= 0.0) return;
     const long long pairs = count_a > count_b ? count_a : count_b;
     double paired = 0.0;
@@ -45,11 +45,7 @@ void coulomb_collide_inter(
     for (long long k = 0; k < pairs; ++k) {
         const long long ia = order_a(first_a + k % count_a);
         const long long ib = order_b(first_b + k % count_b);
-        const double wa = weights_a(ia), wb = weights_b(ib);
-        const double accept = uniforms(4, slot + k) * fmax(wa, wb);
-        coulomb_scatter_pair(velocities_a, ia, velocities_b, ib, mass_a, mass_b,
-                             scale, method, uniforms(1, slot + k),
-                             uniforms(2, slot + k), uniforms(3, slot + k),
-                             accept < wb, accept < wa);
+        coulomb_scatter_pair(velocities_a, ia, (double)weights_a(ia), velocities_b, ib,
+                             (double)weights_b(ib), mass_a, mass_b, scale, method, draws, k);
     }
 }

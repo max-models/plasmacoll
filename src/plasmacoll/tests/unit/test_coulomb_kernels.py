@@ -110,6 +110,8 @@ def _run(tmp_path, kernel, arrays, views, call, outputs):
 #: Markers per cell: empty, single, a pair, a triplet, odd and even counts.
 COUNTS_A = np.array([0, 1, 2, 3, 6, 9, 4])
 COUNTS_B = np.array([2, 0, 1, 5, 3, 9, 0])
+#: A seed that fills all 63 bits.
+SEED = 2**63 - 12345678901
 
 
 def _starts(counts):
@@ -121,10 +123,6 @@ def _starts(counts):
 def _case(seed):
     rng = np.random.default_rng(seed)
     na, nb = int(COUNTS_A.sum()), int(COUNTS_B.sum())
-    uniforms_intra = rng.random((5, na))
-    uniforms_intra[1] = 1.0 - uniforms_intra[1]
-    uniforms_inter = rng.random((5, na + nb))
-    uniforms_inter[1] = 1.0 - uniforms_inter[1]
     return {
         # scattering parameters from small to beyond isotropic
         "coef": 10.0 ** rng.uniform(-2.0, 3.0, len(COUNTS_A)),
@@ -134,8 +132,6 @@ def _case(seed):
         "vb": rng.normal(size=(3, nb)),
         "wa": rng.uniform(0.5, 1.5, na),
         "wb": rng.uniform(0.5, 1.5, nb),
-        "u_intra": uniforms_intra,
-        "u_inter": uniforms_inter,
     }
 
 
@@ -160,7 +156,7 @@ def _intra(case, method, implementation):
             velocities,
             case["wa"],
             order,
-            case["u_intra"],
+            SEED,
             1.5,
             method,
         )
@@ -182,7 +178,7 @@ def _inter(case, method, implementation):
             case["wb"],
             order_a,
             order_b,
-            case["u_inter"],
+            SEED,
             1.0,
             3.0,
             method,
@@ -269,8 +265,6 @@ def test_coulomb_kernels_cuda_arithmetic_matches_cpu(tmp_path, method, dtype):
         "wb": case["wb"],
         "order_a": np.zeros(na, dtype=np.int64),
         "order_b": np.zeros(nb, dtype=np.int64),
-        "u_intra": case["u_intra"],
-        "u_inter": case["u_inter"],
     }
     views = {
         "coef": 1,
@@ -282,13 +276,11 @@ def test_coulomb_kernels_cuda_arithmetic_matches_cpu(tmp_path, method, dtype):
         "wb": 1,
         "order_a": 1,
         "order_b": 1,
-        "u_intra": 2,
-        "u_inter": 2,
     }
     call = (
         cells,
         "coulomb_collide_intra(coef_view, start_a_view, va_view, wa_view, "
-        f"order_a_view, u_intra_view, 1.5, {method})",
+        f"order_a_view, {SEED}, 1.5, {method})",
     )
     va, order = _run(
         tmp_path,
@@ -306,8 +298,8 @@ def test_coulomb_kernels_cuda_arithmetic_matches_cpu(tmp_path, method, dtype):
     call = (
         cells,
         "coulomb_collide_inter(coef_view, start_a_view, start_b_view, va_view, "
-        "vb_view, wa_view, wb_view, order_a_view, order_b_view, u_inter_view, "
-        f"1.0, 3.0, {method})",
+        "vb_view, wa_view, wb_view, order_a_view, order_b_view, "
+        f"{SEED}, 1.0, 3.0, {method})",
     )
     (tmp_path / "inter").mkdir()
     va, vb = _run(

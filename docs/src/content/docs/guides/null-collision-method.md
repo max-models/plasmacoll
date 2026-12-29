@@ -169,3 +169,8 @@ Every operator owns a generator. `seed` and `rank` select the stream
 independent numbers from one seed, and a run with the same seed and rank count is reproducible.
 On the CuPy backend the stream seeds a CuPy generator. A generator can also be passed directly
 with `rng=`.
+
+The compiled kernels (this one, and those of the Coulomb and DSMC collisions) take one seed per
+call from the generator and draw the numbers themselves with a counter-based generator, Philox
+(Salmon et al., SC'11), as a function of the seed, the marker or cell, and the number of the draw.
+The result therefore does not depend on the number of threads.

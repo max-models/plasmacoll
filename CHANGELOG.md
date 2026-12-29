@@ -25,6 +25,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
+- The Coulomb, DSMC and Monte Carlo kernels draw their random numbers themselves (Philox, from
+  one seed per call), and only those they use. On four threads a step of 300 000 markers is 2.6
+  times faster for Coulomb collisions and 1.9 times for DSMC. Seeded runs change. The kernels take
+  `seed` instead of the arrays of numbers, `dsmc_collide_*` the candidates per cell instead of
+  their offsets, and `mcc_collide` also `stratum` and `thermal_factor`.
 - Every kernel has a C++ version, which runs first; the Pyccel versions stay for installs
   without a C++ compiler. Against Pyccel the Landau kernels are 1.7 to 3 times faster (an inline
   `exp` and inverse root that vectorise), the Coulomb and DSMC ones 1.1 to 1.2 times.

@@ -270,6 +270,16 @@ def make_rng(seed: int | None = None, rank: int = 0) -> Any:
     return np.random.default_rng(sequence)
 
 
+def draw_seed(rng: Any) -> int:
+    """Return a 63-bit seed from ``rng``, for the random numbers of one kernel call.
+
+    The compiled kernels draw their own numbers with a counter-based generator (Philox),
+    so ``rng`` gives one number per call. That of CuPy waits for the device; a NumPy
+    generator works for markers on the GPU too and does not.
+    """
+    return int(rng.integers(0, 2**63 - 1))
+
+
 #: ``MCC_MAX_PROCESSES`` of ``mcc_collide_cuda.cu``: more run the array operations.
 _MAX_CUDA_PROCESSES = 62
 
@@ -1314,6 +1324,13 @@ class MonteCarloCollisions:
                 + electron_speed[:, None] * _isotropic_directions(self._rng, num),
             )
 
+    @property
+    def _host_rng(self) -> np.random.Generator:
+        """The generator of the numbers drawn on the host, also for markers on a GPU."""
+        if isinstance(self._rng, np.random.Generator):
+            return self._rng
+        return self._candidate_rng
+
     # ------------------------------------------------------------------ #
     # Collision step
     # ------------------------------------------------------------------ #
@@ -1334,13 +1351,8 @@ class MonteCarloCollisions:
         (`_systematic_candidates`), drawn on the host.
         """
         if self._stratified:
-            host = (
-                self._rng
-                if isinstance(self._rng, np.random.Generator)
-                else self._candidate_rng
-            )
             candidates = xp.asarray(
-                _systematic_candidates(host, num_markers, probability)
+                _systematic_candidates(self._host_rng, num_markers, probability)
             )
             if alive is not None:
                 candidates = candidates[xp.asarray(alive, dtype=bool)[candidates]]
@@ -1665,26 +1677,27 @@ class MonteCarloCollisions:
         )
 
     def _local_gas(
-        self, plan: _KernelPlan, positions: Array, candidates: Array, normals: Array
-    ) -> Array:
-        """Return the density factors ``(B, C)`` where the ``candidates`` are.
+        self, plan: _KernelPlan, positions: Array, candidates: Array
+    ) -> tuple[Array, Array]:
+        """Return the factors of the density and the thermal speed at the ``candidates``.
 
-        ``(B, 0)`` when no background has a density profile. The temperature profiles
-        scale the ``normals`` ``(3 B, C)`` of the neutral velocities in place.
+        Each is ``(B, C)``, or ``(B, 0)`` when no background has that profile.
         """
         gases = [self._backgrounds[name] for name in plan.backgrounds]
-        profiled = any(gas.profile is not None for gas in gases)
-        if not profiled and all(gas.temperature_profile is None for gas in gases):
-            return xp.empty((len(gases), 0))
-        where = positions[candidates]
-        factors = xp.ones((len(gases), int(candidates.shape[0]) if profiled else 0))
-        for index, gas in enumerate(gases):
-            if gas.profile is not None:
-                factors[index] = gas.density_factor(where)
-            if gas.temperature_profile is not None:
-                warmth = xp.clip(gas.temperature_profile(where), 0.0, None)
-                normals[3 * index : 3 * index + 3] *= xp.sqrt(warmth)
-        return factors
+        num = int(candidates.shape[0])
+        dense = any(gas.profile is not None for gas in gases)
+        warm = any(gas.temperature_profile is not None for gas in gases)
+        density = xp.ones((len(gases), num if dense else 0))
+        thermal = xp.ones((len(gases), num if warm else 0))
+        if dense or warm:
+            where = positions[candidates]
+            for index, gas in enumerate(gases):
+                if gas.profile is not None:
+                    density[index] = gas.density_factor(where)
+                if gas.temperature_profile is not None:
+                    warmth = xp.clip(gas.temperature_profile(where), 0.0, None)
+                    thermal[index] = xp.sqrt(warmth)
+        return density, thermal
 
     def _collide_kernel_device(
         self,
@@ -1712,11 +1725,10 @@ class MonteCarloCollisions:
             xp.ascontiguousarray(row) if copy else row
             for row, copy in zip(components, copied, strict=True)
         ]
-        normals = self._rng.standard_normal((3 * plan.num_backgrounds, num))
-        density_factor = self._local_gas(plan, positions, candidates, normals)
-        uniforms = self._rng.random((6, num))
-        if self._stratified:
-            uniforms[0] = _kronecker(self._rng, num)
+        seed = draw_seed(self._host_rng)
+        # the shift of the evenly spread process numbers (`_kronecker`); -1: independent
+        stratum = float(self._host_rng.random()) if self._stratified else -1.0
+        density_factor, thermal_factor = self._local_gas(plan, positions, candidates)
         # the last slots of the counts: null collisions, bound violations, products
         counts = xp.zeros(plan.num_processes + 3, dtype=xp.int64)
         weight_sums = xp.zeros(plan.num_processes)
@@ -1733,9 +1745,10 @@ class MonteCarloCollisions:
             *components,
             xp.asarray(weights, dtype=float),
             xp.asarray(candidates, dtype=xp.int64),
-            normals,
-            uniforms,
+            seed,
+            stratum,
             density_factor,
+            thermal_factor,
             float(nu_max),
             float(dt),
             float(self._masses[species]),
@@ -1828,11 +1841,10 @@ class MonteCarloCollisions:
             np.ascontiguousarray(row) if copy else row
             for row, copy in zip(components, copied, strict=True)
         ]
-        normals = self._rng.standard_normal((3 * plan.num_backgrounds, num))
-        density_factor = self._local_gas(plan, positions, candidates, normals)
-        uniforms = self._rng.random((6, num))
-        if self._stratified:
-            uniforms[0] = _kronecker(self._rng, num)
+        seed = draw_seed(self._host_rng)
+        # the shift of the evenly spread process numbers (`_kronecker`); -1: independent
+        stratum = float(self._host_rng.random()) if self._stratified else -1.0
+        density_factor, thermal_factor = self._local_gas(plan, positions, candidates)
         # the last slots: null collisions, bound violations, products
         counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
         weight_sums = np.zeros(plan.num_processes)
@@ -1844,9 +1856,10 @@ class MonteCarloCollisions:
             *components,
             np.ascontiguousarray(weights, dtype=float),
             np.ascontiguousarray(candidates, dtype=np.int64),
-            normals,
-            uniforms,
+            seed,
+            stratum,
             density_factor,
+            thermal_factor,
             float(nu_max),
             float(dt),
             float(self._masses[species]),
@@ -2340,8 +2353,8 @@ class MonteCarloCollisions:
     def generators(self) -> list[Any]:
         """Return every generator the operator draws from, to save and restore a run.
 
-        The second is a NumPy one that draws the candidates on the host for
-        markers on a GPU.
+        The second is a NumPy one that draws the candidates and the seeds of the
+        compiled kernel on the host for markers on a GPU.
         """
         return [self._rng, self._candidate_rng]
 
@@ -2364,11 +2377,6 @@ class _KernelPlan:
     def num_processes(self) -> int:
         """The number of processes."""
         return len(self.names)
-
-    @property
-    def num_backgrounds(self) -> int:
-        """The number of backgrounds of the processes."""
-        return len(self.backgrounds)
 
     def device_arguments(self) -> tuple[Any, ...]:
         """The per-process arrays on the device, copied once."""

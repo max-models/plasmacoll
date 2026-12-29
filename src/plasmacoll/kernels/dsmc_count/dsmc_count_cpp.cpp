@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdint>
 
-#include "plasmacoll/kernels/marker_rows.hpp"
+#include "plasmacoll/kernels/dsmc_pair.hpp"
 
 namespace {
 
@@ -66,7 +66,7 @@ void dsmc_count(
     W* weights_a, const int64_t*,
     W* weights_b, const int64_t*,
     double* scale, const int64_t* scale_shape,
-    double* rounding, const int64_t*,
+    int64_t seed,
     double* sigma_g_max, const int64_t*,
     double* weight_max, const int64_t*,
     int64_t* candidates, const int64_t*,
@@ -98,6 +98,8 @@ void dsmc_count(
                                  largest_weight(weights_b, first_b, last_b));
         const double expected = pairs * sigma_g_max[c] * weight_max[c] * scale[c];
         const int64_t number = static_cast<int64_t>(expected);
-        candidates[c] = number + (rounding[c] < expected - static_cast<double>(number) ? 1 : 0);
+        const double rounding =
+            first_uniform(make_draws(seed, c).bits(0, plasmacoll::ROUNDING));
+        candidates[c] = number + (rounding < expected - static_cast<double>(number) ? 1 : 0);
     }
 }

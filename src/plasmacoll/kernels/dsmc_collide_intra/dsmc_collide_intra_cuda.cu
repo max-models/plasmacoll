@@ -11,13 +11,13 @@
 template <typename Real, typename Weight>
 __global__
 void dsmc_collide_intra(
-    Array1D<long long> offsets,
+    Array1D<long long> candidates,
     Array1D<long long> cell_start,
     Array2D<Real> velocities,
     Array1D<Weight> weights,
     Array1D<double> sigma_g_max,
     Array1D<double> weight_max,
-    Array2D<double> uniforms,
+    long long seed,
     Array1D<long long> collisions,
     double mass,
     double sigma_coef,
@@ -28,12 +28,12 @@ void dsmc_collide_intra(
     if (cell >= collisions.shape[0]) return;
     const long long start = cell_start(cell);
     const long long count = cell_start(cell + 1) - start;
+    const CellDraws draws = make_draws(seed, cell);
     long long done = 0;
-    for (long long k = offsets(cell); k < offsets(cell + 1); ++k) {
-        long long first = (long long)(uniforms(0, k) * (double)count);
-        if (first >= count) first = count - 1;
-        long long second = (long long)(uniforms(1, k) * (double)(count - 1));
-        if (second >= count - 1) second = count - 2;
+    for (long long k = 0; k < candidates(cell); ++k) {
+        const cunumpy_u32x4 bits = draws.bits(k, CANDIDATE);
+        const long long first = pick(bits.v[0], count);
+        long long second = pick(bits.v[1], count - 1);
         if (second >= first) second += 1;
         const long long ia = start + first, ib = start + second;
         const double sigma_g =
@@ -41,10 +41,12 @@ void dsmc_collide_intra(
         if (sigma_g > sigma_g_max(cell)) sigma_g_max(cell) = sigma_g;
         const double wa = weights(ia), wb = weights(ib);
         const double heavy = fmax(wa, wb);
-        if (uniforms(2, k) * sigma_g_max(cell) * weight_max(cell) < sigma_g * heavy) {
-            const double accept = uniforms(5, k) * heavy;
+        if (second_uniform(bits) * sigma_g_max(cell) * weight_max(cell) < sigma_g * heavy) {
+            const cunumpy_u32x4 angle = draws.bits(k, ANGLE);
+            const double accept =
+                wa != wb ? first_uniform(draws.bits(k, HEAVIER)) * heavy : 0.0;
             dsmc_scatter(velocities, ia, velocities, ib, mass, mass, alpha,
-                         uniforms(3, k), uniforms(4, k), accept < wb, accept < wa);
+                         first_uniform(angle), second_uniform(angle), accept < wb, accept < wa);
             done += 1;
         }
     }

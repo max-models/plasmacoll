@@ -61,9 +61,12 @@ src/plasmacoll/
     coulomb_collide_inter/ Coulomb pairs between species:  _cpp.cpp, _pyccel.py, _numpy.py, _cuda.cu
     coulomb_pair.cuh       pair scattering shared by the two Coulomb CUDA kernels
     cell_sums/             weight and velocity moments per cell: _cpp.cpp, _numpy.py (no CUDA)
+    draws.cuh              random numbers of the pair kernels (Philox of cunumpy, C++ and CUDA);
+                           philox_pyccel.py is the Pyccel one
     *.hpp                  shared by the C++ kernels: marker_rows (rows of a (3, N) array),
-                           scatter_pair, coulomb_pair, dsmc_pair, fast_math (inline exp and
-                           inverse root of the Landau sums)
+                           scatter_pair, coulomb_pair, dsmc_pair, fast_math (options of
+                           the Landau sums), vector_math (inline exp, log, inverse root, sine),
+                           draw_blocks (random numbers of 8 markers at once)
     dsmc_count/            NTC candidates and sigma-g bound per cell: _cpp, _pyccel, _numpy, _cuda
     dsmc_collide_intra/    DSMC pairs within a species:  _cpp.cpp, _pyccel.py, _numpy.py, _cuda.cu
     dsmc_collide_inter/    DSMC pairs between species:   _cpp.cpp, _pyccel.py, _numpy.py, _cuda.cu
@@ -139,7 +142,7 @@ file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_ref
    `PLASMACOLL_MCC_KERNEL` is not `"0"`, `_collide_kernel` calls
    `plasmacoll.kernels.mcc_collide.kernel` (CPU) or `_collide_kernel_device` (CuPy, CUDA).
    `_KernelPlan.build` (end of `mcc.py`) packs the processes into flat arrays. Otherwise the
-   array-operation path in `mcc.py` runs. Random numbers are drawn outside the kernels.
+   array-operation path in `mcc.py` runs. The kernel draws its own random numbers.
 7. **Kernels.** `kernels/__init__.py` makes `KERNEL_PACKAGE = cunumpy.kernels.KernelPackage(
    "plasmacoll")`; each folder's `__init__.py` does `kernel = KERNEL_PACKAGE.from_folder(
    __name__)`. Calling `kernel(...)` runs CUDA on CuPy arrays, otherwise the C++ build

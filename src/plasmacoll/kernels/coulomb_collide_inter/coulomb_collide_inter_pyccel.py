@@ -13,6 +13,8 @@ scattering (``_cos_chi``, ``_scatter_pair``) is the one of ``coulomb_collide_int
 from math import cos, exp, log, sin, sinh, sqrt
 from typing import TypeVar
 
+from plasmacoll.kernels.philox_pyccel import random_bits, to_uniform
+
 #: The element type of the velocities: float32 or float64 storage (the markers'
 #: precision), the arithmetic in float64 for both (every load is converted with ``float``).
 S = TypeVar("S", "float32", "float64")  # noqa: F821 -- Pyccel types
@@ -66,18 +68,20 @@ def _scatter_pair(
     mass_b: float,
     coef: float,
     method: int,
-    r1: float,
-    r2: float,
-    r3: float,
-    update_a: bool,
-    update_b: bool,
+    weight_a: float,
+    weight_b: float,
+    seed: int,
+    cell: int,
+    k: int,
 ) -> None:
     """Turn the relative velocity of markers ``ia`` of ``va`` and ``ib`` of ``vb``.
 
     The scattering parameter is ``s = coef / u**3`` with ``u`` the relative speed;
     the change of the relative velocity is shared in the ratio of the masses
     (Takizuka and Abe 1977, eq. 4-5), which keeps the momentum and the energy of the
-    pair, and applied to a marker only if its ``update_`` flag is set.
+    pair. The heavier marker changes only with the probability ``w_light / w_heavy``.
+    The pair is number ``k`` of the cell: the counters ``4 k + 1`` (the angles) and
+    ``4 k + 2`` (the heavier marker, and the second number of Takizuka and Abe).
     """
     ux = float(va[0, ia]) - float(vb[0, ib])
     uy = float(va[1, ia]) - float(vb[1, ib])
@@ -87,6 +91,15 @@ def _scatter_pair(
         return
     u = sqrt(u2)
     s = coef / (u2 * u)
+    w0, w1, w2, w3 = random_bits(seed, cell, 4 * k + 1)
+    r1 = 1.0 - to_uniform(w0, w1)
+    r3 = to_uniform(w2, w3)
+    accept = 0.0
+    r2 = 0.0
+    if method == 0 or weight_a != weight_b:
+        w0, w1, w2, w3 = random_bits(seed, cell, 4 * k + 2)
+        accept = to_uniform(w0, w1) * max(weight_a, weight_b)
+        r2 = to_uniform(w2, w3)
     cos_chi = _cos_chi(s, method, r1, r2)
     one_minus = 1.0 - cos_chi
     sin_chi = sqrt(max(0.0, (1.0 - cos_chi) * (1.0 + cos_chi)))
@@ -111,12 +124,12 @@ def _scatter_pair(
         duy = u * sin_chi * sin_phi
         duz = -uz * one_minus
     total = mass_a + mass_b
-    if update_a:
+    if accept < weight_b:
         fa = mass_b / total
         va[0, ia] = float(va[0, ia]) + fa * dux
         va[1, ia] = float(va[1, ia]) + fa * duy
         va[2, ia] = float(va[2, ia]) + fa * duz
-    if update_b:
+    if accept < weight_a:
         fb = mass_a / total
         vb[0, ib] = float(vb[0, ib]) - fb * dux
         vb[1, ib] = float(vb[1, ib]) - fb * duy
@@ -124,28 +137,44 @@ def _scatter_pair(
 
 
 def _shuffle(
-    order: "int[:]", uniforms: "float[:,:]", start: int, slot: int, count: int
+    order: "int[:]", seed: int, cell: int, purpose: int, start: int, count: int
 ) -> None:
-    """Write a random permutation of ``start .. start + count - 1`` to ``order``."""
+    """Write a random permutation of ``start .. start + count - 1`` to ``order``.
+
+    Fisher-Yates, with one word of the random bits per step.
+    """
     for k in range(count):
         order[start + k] = start + k
+    w0 = 0
+    w1 = 0
+    w2 = 0
+    w3 = 0
     for k in range(count - 1, 0, -1):
-        j = int(uniforms[0, slot + k] * (k + 1))
-        if j > k:
-            j = k
+        if k == count - 1 or k % 4 == 3:
+            w0, w1, w2, w3 = random_bits(seed, cell, 4 * (k // 4) + purpose)
+        if k % 4 == 0:
+            word = w0
+        elif k % 4 == 1:
+            word = w1
+        elif k % 4 == 2:
+            word = w2
+        else:
+            word = w3
+        j = (word * (k + 1)) >> 32
         swap = order[start + k]
         order[start + k] = order[start + j]
         order[start + j] = swap
 
 
 def _collide_cell(
+    cell: int,
     va: "S[:,:]",
     vb: "S[:,:]",
     wa: "W[:]",
     wb: "W[:]",
     order_a: "int[:]",
     order_b: "int[:]",
-    uniforms: "float[:,:]",
+    seed: int,
     start_a: int,
     count_a: int,
     start_b: int,
@@ -156,9 +185,8 @@ def _collide_cell(
     method: int,
 ) -> None:
     """Shuffle the markers of both species in one cell and collide them in pairs."""
-    slot = start_a + start_b
-    _shuffle(order_a, uniforms, start_a, slot, count_a)
-    _shuffle(order_b, uniforms, start_b, slot + count_a, count_b)
+    _shuffle(order_a, seed, cell, 0, start_a, count_a)
+    _shuffle(order_b, seed, cell, 3, start_b, count_b)
     if count_a == 0 or count_b == 0 or coef <= 0.0:
         return
     pairs = max(count_a, count_b)
@@ -176,9 +204,6 @@ def _collide_cell(
     for k in range(pairs):
         ia = order_a[start_a + k % count_a]
         ib = order_b[start_b + k % count_b]
-        weight_a = float(wa[ia])
-        weight_b = float(wb[ib])
-        accept = uniforms[4, slot + k] * max(weight_a, weight_b)
         _scatter_pair(
             va,
             ia,
@@ -188,11 +213,11 @@ def _collide_cell(
             mass_b,
             scale,
             method,
-            uniforms[1, slot + k],
-            uniforms[2, slot + k],
-            uniforms[3, slot + k],
-            accept < weight_b,
-            accept < weight_a,
+            float(wa[ia]),
+            float(wb[ib]),
+            seed,
+            cell,
+            k,
         )
 
 
@@ -206,7 +231,7 @@ def coulomb_collide_inter(
     weights_b: "W[:]",
     order_a: "int[:]",
     order_b: "int[:]",
-    uniforms: "float[:,:]",
+    seed: int,
     mass_a: float,
     mass_b: float,
     method: int,
@@ -214,29 +239,30 @@ def coulomb_collide_inter(
     """Collide the markers of species ``a`` with those of ``b``, in random pairs per cell.
 
     Both are sorted by cell (cell ``c`` of ``a`` holds markers ``start_a[c]`` to
-    ``start_a[c + 1] - 1``) and shuffled per cell (``uniforms[0]``, the permutations
-    written to ``order_a`` and ``order_b``). Every marker of the species with more
+    ``start_a[c + 1] - 1``) and shuffled per cell (the permutations written
+    to ``order_a`` and ``order_b``). Every marker of the species with more
     markers in the cell gets one partner of the other, whose markers are reused in
     turn (Takizuka and Abe 1977). A pair of relative speed ``u`` scatters with ``s =
     coef[c] / sum_pairs min(w_i, w_j) / u**3`` (``coef`` is ``q_a^2 q_b^2 lnL dt
     W_a W_b / (4 pi eps0^2 mu^2 V)``): with equal weights the density of the
     species with fewer markers. The heavier marker of a pair changes with the
-    probability ``w_light / w_heavy`` (Perez et al. 2012). The pairs of cell ``c``
-    use the columns from ``start_a[c] + start_b[c]`` of ``uniforms`` ``(5, N_a +
-    N_b)``; velocities are ``(3, N)``; ``method`` 0 is Takizuka-Abe, 1 Nanbu.
+    probability ``w_light / w_heavy`` (Perez et al. 2012). The random numbers
+    are a function of ``seed`` (new for every call), the cell and the pair; velocities
+    are ``(3, N)``; ``method`` 0 is Takizuka-Abe, 1 Nanbu.
     """
     # fmt: off
     #$ omp parallel for schedule(dynamic, 16)
     # fmt: on
     for cell in range(coef.shape[0]):
         _collide_cell(
+            cell,
             velocities_a,
             velocities_b,
             weights_a,
             weights_b,
             order_a,
             order_b,
-            uniforms,
+            seed,
             start_a[cell],
             start_a[cell + 1] - start_a[cell],
             start_b[cell],

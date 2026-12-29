@@ -3,10 +3,9 @@
 The NumPy version of the ``mcc_collide`` kernel, run without a C++ compiler; a loop over
 the candidates, slow. ``mcc_collide_cpp.cpp`` is the C++ version with the same arguments.
 `MonteCarloCollisions.collide` calls the kernel for the common case
-(`MonteCarloCollisions.kernel_plan`): backgrounds without profiles, tabulated cross
-sections, and processes of the kinds ``elastic``, ``excitation``, ``backscatter`` and
-electron-impact ``ionization``. The random numbers are drawn outside, so the kernel is
-deterministic.
+(`MonteCarloCollisions.kernel_plan`): tabulated cross sections, and processes of the kinds
+``elastic``, ``excitation``, ``backscatter`` and electron-impact ``ionization``. The random
+numbers are a function of the seed and the marker, the same in every version.
 """
 
 # mypy: ignore-errors
@@ -14,6 +13,7 @@ deterministic.
 from math import atan, cos, expm1, pi, sin, sqrt, tan
 from typing import TypeVar
 
+import cunumpy as xp
 import numpy as np
 
 #: The element type of the velocity rows: float32 or float64 storage (the markers'
@@ -22,6 +22,8 @@ S = TypeVar("S", "float32", "float64")  # noqa: F821 -- kernel types
 
 ELEMENTARY_CHARGE = 1.602176634e-19
 HARTREE_EV = 27.211386245988
+#: The golden ratio's fractional part.
+GOLDEN_STEP = 0.6180339887498949
 
 # process kinds
 SCATTER = 0
@@ -132,15 +134,32 @@ def _direction(
     )
 
 
+def _draws(
+    seed: int, stratum: float, candidates: "int64[:]", num_backgrounds: int
+) -> "tuple[np.ndarray, np.ndarray]":
+    """The normals ``(3 B, C)`` of the neutrals and the uniforms ``(6, C)`` of the candidates."""
+    normals = np.empty((3 * num_backgrounds, candidates.shape[0]))
+    uniforms = np.empty((6, candidates.shape[0]))
+    uniforms[0], uniforms[5] = xp.rng.philox_uniform2(seed, candidates, 0)
+    uniforms[1], uniforms[2] = xp.rng.philox_uniform2(seed, candidates, 1)
+    uniforms[3], uniforms[4] = xp.rng.philox_uniform2(seed, candidates, 2)
+    if stratum >= 0.0:
+        uniforms[0] = (stratum + GOLDEN_STEP * np.arange(candidates.shape[0])) % 1.0
+    for n in range(3 * num_backgrounds):
+        normals[n] = xp.rng.philox_normal2(seed, candidates, 3 + n // 2)[n % 2]
+    return normals, uniforms
+
+
 def mcc_collide(
     vx_all: "S[:]",
     vy_all: "S[:]",
     vz_all: "S[:]",
     weights: "float[:]",
     candidates: "int64[:]",
-    normals: "float[:,:]",
-    uniforms: "float[:,:]",
+    seed: int,
+    stratum: float,
     density_factor: "float[:,:]",
+    thermal_factor: "float[:,:]",
     nu_max: float,
     dt: float,
     mass: float,
@@ -175,12 +194,18 @@ def mcc_collide(
     the bound. The process is drawn in proportion to its frequency.
 
     ``vx_all``, ``vy_all``, ``vz_all`` are the velocity components of all ``N``
-    markers, updated in place; ``normals`` ``(3 B, C)`` the
-    standard normal draws of the neutral velocities (``B`` backgrounds, ``C``
-    candidates); ``uniforms`` ``(6, C)``: the process draw, then two pairs for the
-    scattering directions and one for the energy sharing; ``density_factor`` ``(B, C)``
+    markers, updated in place; ``seed`` is that of the
+    random numbers, new for every call: marker ``i`` uses the stream ``i`` of the
+    counter-based generator (`cunumpy.rng.philox_uniform2`), with the counters 0 (the
+    process and the energy sharing), 1 and 2 (the scattering directions), and from 3
+    (the velocities of the neutrals, normal number ``3 b + axis`` for background ``b``,
+    two per counter). With ``stratum``
+    in ``[0, 1)`` the process number of candidate ``c`` is ``frac(stratum + c phi)``
+    instead, ``phi`` the golden ratio's fractional part; -1 for independent ones.
+    ``density_factor`` ``(B, C)``
     the factor of each background's density where the candidate is, or ``(B, 0)`` when
-    every background is uniform. Per process: its ``kind``
+    every background is uniform, and ``thermal_factor`` likewise that of its thermal
+    speed. ``B`` is the number of backgrounds, ``C`` that of the candidates. Per process: its ``kind``
     (``SCATTER``, ``BACKSCATTER``, ``IONIZATION``), ``scattering`` model, background,
     density (1/m^3), the mass of its lookup energy, its energy ``loss`` (J), threshold
     (eV), energy ``sharing`` and its width (J), and its table in ``table_energy`` and
@@ -195,6 +220,9 @@ def mcc_collide(
     num_products = 0
     candidate = -expm1(-nu_max * dt)
     frequency = np.zeros(num_processes)
+    normals, uniforms = _draws(seed, stratum, candidates, background_mass.shape[0])
+    if thermal_factor.shape[1] > 0:
+        normals *= np.repeat(thermal_factor, 3, axis=0)
     for c in range(num_candidates):
         i = candidates[c]
         vx = float(vx_all[i])

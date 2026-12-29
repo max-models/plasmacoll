@@ -222,7 +222,8 @@ def test_anisotropy_of_vhs_argon_decays_at_p_over_mu():
 def test_two_species_exchange_energy_at_the_exact_rate(weight_ratio):
     """Pseudo-Maxwell Ar and Cu: ``T_Ar - T_Cu`` decays at the exact rate, any weights."""
     rng = np.random.default_rng(5)
-    cells, num = 20, 20000
+    # the fitted rate scatters by 1.4 % from seed to seed at the weight ratio 4
+    cells, num = 20, 160_000
     ar = _maxwellian(rng, MAXWELL_AR, num, temperature=600.0)
     cu = _maxwellian(rng, MAXWELL_CU, num, temperature=200.0)
     density_cu = 0.5 * DENSITY
@@ -282,11 +283,12 @@ def test_reduce_scales_the_rates_to_the_global_density():
     )
     alone = CellMarkers.from_sorted(velocities.copy(), weights, keys, cells, 1.0, 0.0)
     dt = 1e-8
+    # 2400 collisions or more each: the ratio scatters by 1.8 %
     counts_shared = sum(
-        int(collide_intra(shared, ARGON, dt, 1.0, rng=rng).sum()) for _ in range(10)
+        int(collide_intra(shared, ARGON, dt, 1.0, rng=rng).sum()) for _ in range(160)
     )
     counts_alone = sum(
-        int(collide_intra(alone, ARGON, dt, 1.0, rng=rng).sum()) for _ in range(10)
+        int(collide_intra(alone, ARGON, dt, 1.0, rng=rng).sum()) for _ in range(160)
     )
     assert counts_shared / counts_alone == pytest.approx(2.0, rel=0.08)
 

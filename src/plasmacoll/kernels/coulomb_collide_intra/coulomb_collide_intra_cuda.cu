@@ -16,7 +16,7 @@ void coulomb_collide_intra(
     Array2D<Real> velocities,
     Array1D<Weight> weights,
     Array1D<long long> order,
-    Array2D<double> uniforms,
+    long long seed,
     double mass,
     long long method
 ) {
@@ -24,7 +24,8 @@ void coulomb_collide_intra(
     if (cell >= coef.shape[0]) return;
     const long long start = cell_start(cell);
     const long long count = cell_start(cell + 1) - start;
-    coulomb_shuffle(order, uniforms, start, start, count);
+    const CellDraws draws = make_draws(seed, cell);
+    coulomb_shuffle(order, draws, SHUFFLE_A, start, count);
     if (count < 2 || coef(cell) <= 0.0) return;
     const long long first = count % 2 == 1 ? 3 : 0;
     double paired = 0.0;
@@ -44,23 +45,15 @@ void coulomb_collide_intra(
         for (long long k = 0; k < 3; ++k) {
             const long long ia = order(start + k);
             const long long ib = order(start + (k + 1) % 3);
-            const long long slot = start + k;
-            const double wa = weights(ia), wb = weights(ib);
-            const double accept = uniforms(4, slot) * fmax(wa, wb);
-            coulomb_scatter_pair(velocities, ia, velocities, ib, mass, mass,
-                                 0.5 * scale, method, uniforms(1, slot),
-                                 uniforms(2, slot), uniforms(3, slot),
-                                 accept < wb, accept < wa);
+            coulomb_scatter_pair(velocities, ia, (double)weights(ia), velocities, ib,
+                                 (double)weights(ib), mass, mass, 0.5 * scale, method,
+                                 draws, k);
         }
     }
     for (long long k = first; k < count - 1; k += 2) {
         const long long ia = order(start + k);
         const long long ib = order(start + k + 1);
-        const long long slot = start + k;
-        const double wa = weights(ia), wb = weights(ib);
-        const double accept = uniforms(4, slot) * fmax(wa, wb);
-        coulomb_scatter_pair(velocities, ia, velocities, ib, mass, mass, scale,
-                             method, uniforms(1, slot), uniforms(2, slot),
-                             uniforms(3, slot), accept < wb, accept < wa);
+        coulomb_scatter_pair(velocities, ia, (double)weights(ia), velocities, ib,
+                             (double)weights(ib), mass, mass, scale, method, draws, k);
     }
 }

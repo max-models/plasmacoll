@@ -12,6 +12,8 @@ Python, all with the same arguments. :func:`plasmacoll.dsmc.collide_intra` and
 from math import sqrt
 from typing import TypeVar
 
+from plasmacoll.kernels.philox_pyccel import random_bits, to_uniform
+
 #: The element type of the velocities: float32 or float64 storage (the markers'
 #: precision), the arithmetic in float64 for both (every load is converted with ``float``).
 S = TypeVar("S", "float32", "float64")  # noqa: F821 -- Pyccel types
@@ -58,7 +60,7 @@ def _count_cell(
     weights_a: "W[:]",
     weights_b: "W[:]",
     scale: "float[:]",
-    rounding: "float[:]",
+    seed: int,
     sigma_g_max: "float[:]",
     weight_max: "float[:]",
     candidates: "int[:]",
@@ -115,7 +117,8 @@ def _count_cell(
     weight_max[cell] = weight
     expected = pairs * sigma_g_max[cell] * weight * scale[cell]
     number = int(expected)
-    if rounding[cell] < expected - number:
+    w0, w1, w2, w3 = random_bits(seed, cell, 3)
+    if to_uniform(w0, w1) < expected - number:
         number += 1
     candidates[cell] = number
 
@@ -128,7 +131,7 @@ def dsmc_count(
     weights_a: "W[:]",
     weights_b: "W[:]",
     scale: "float[:]",
-    rounding: "float[:]",
+    seed: int,
     sigma_g_max: "float[:]",
     weight_max: "float[:]",
     candidates: "int[:]",
@@ -147,7 +150,7 @@ def dsmc_count(
     ``weight_max[c]`` is the largest weight in the cell. The expected number of
     candidates is ``P sigma_g_max weight_max scale[c]`` with ``P = N (N - 1) / 2``
     (``same``) or ``N_a N_b`` and ``scale`` = ``dt / V``; it is rounded down or up at
-    random with ``rounding[c]``, uniform in [0, 1), so that its mean is exact.
+    random (a function of ``seed`` and the cell), so that its mean is exact.
     """
     # fmt: off
     #$ omp parallel for schedule(dynamic, 16)
@@ -162,7 +165,7 @@ def dsmc_count(
             weights_a,
             weights_b,
             scale,
-            rounding,
+            seed,
             sigma_g_max,
             weight_max,
             candidates,

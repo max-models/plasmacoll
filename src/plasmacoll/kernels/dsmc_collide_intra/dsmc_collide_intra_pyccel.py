@@ -12,6 +12,8 @@ arguments. :func:`plasmacoll.dsmc.collide_intra` calls it.
 from math import cos, sin, sqrt
 from typing import TypeVar
 
+from plasmacoll.kernels.philox_pyccel import random_bits, to_uniform
+
 #: The element type of the velocities: float32 or float64 storage (the markers'
 #: precision), the arithmetic in float64 for both (every load is converted with ``float``).
 S = TypeVar("S", "float32", "float64")  # noqa: F821 -- Pyccel types
@@ -107,13 +109,13 @@ def _scatter(
 
 def _collide_cell(
     cell: int,
-    offsets: "int[:]",
+    candidates: "int[:]",
     cell_start: "int[:]",
     velocities: "S[:,:]",
     weights: "W[:]",
     sigma_g_max: "float[:]",
     weight_max: "float[:]",
-    uniforms: "float[:,:]",
+    seed: int,
     collisions: "int[:]",
     mass: float,
     sigma_coef: float,
@@ -124,13 +126,11 @@ def _collide_cell(
     start = cell_start[cell]
     count = cell_start[cell + 1] - start
     done = 0
-    for k in range(offsets[cell], offsets[cell + 1]):
-        first = int(uniforms[0, k] * count)
-        if first >= count:
-            first = count - 1
-        second = int(uniforms[1, k] * (count - 1))
-        if second >= count - 1:
-            second = count - 2
+    for k in range(candidates[cell]):
+        w0, w1, w2, w3 = random_bits(seed, cell, 4 * k)
+        collide = to_uniform(w2, w3)
+        first = (w0 * count) >> 32
+        second = (w1 * (count - 1)) >> 32
         if second >= first:
             second += 1
         ia = start + first
@@ -141,8 +141,14 @@ def _collide_cell(
         wa = float(weights[ia])
         wb = float(weights[ib])
         heavy = max(wa, wb)
-        if uniforms[2, k] * sigma_g_max[cell] * weight_max[cell] < sigma_g * heavy:
-            accept = uniforms[5, k] * heavy
+        if collide * sigma_g_max[cell] * weight_max[cell] < sigma_g * heavy:
+            w0, w1, w2, w3 = random_bits(seed, cell, 4 * k + 1)
+            r_cos = to_uniform(w0, w1)
+            r_phi = to_uniform(w2, w3)
+            accept = 0.0
+            if wa != wb:
+                w0, w1, w2, w3 = random_bits(seed, cell, 4 * k + 2)
+                accept = to_uniform(w0, w1) * heavy
             _scatter(
                 velocities,
                 ia,
@@ -151,8 +157,8 @@ def _collide_cell(
                 mass,
                 mass,
                 alpha,
-                uniforms[3, k],
-                uniforms[4, k],
+                r_cos,
+                r_phi,
                 accept < wb,
                 accept < wa,
             )
@@ -161,13 +167,13 @@ def _collide_cell(
 
 
 def dsmc_collide_intra(
-    offsets: "int[:]",
+    candidates: "int[:]",
     cell_start: "int[:]",
     velocities: "S[:,:]",
     weights: "W[:]",
     sigma_g_max: "float[:]",
     weight_max: "float[:]",
-    uniforms: "float[:,:]",
+    seed: int,
     collisions: "int[:]",
     mass: float,
     sigma_coef: float,
@@ -176,15 +182,15 @@ def dsmc_collide_intra(
 ) -> None:
     """Collide the candidate pairs of every cell (Bird's no-time-counter scheme).
 
-    Cell ``c`` holds markers ``cell_start[c]`` to ``cell_start[c + 1] - 1`` and the
-    candidates ``offsets[c]`` to ``offsets[c + 1] - 1`` (`dsmc_count`). Candidate
-    ``k`` picks two different markers with ``uniforms[0:2, k]`` and collides with the
-    probability ``sigma g w_pair / (sigma_g_max w_max)`` (``uniforms[2, k]``), where
-    ``w_pair`` is the larger weight of the pair; a ``sigma g`` above the bound raises
-    the bound. A collision turns the relative velocity (``uniforms[3:5, k]``, see
-    ``_scatter``); the marker of the larger weight changes only with the probability
-    ``w_light / w_heavy`` (``uniforms[5, k]``), so equal weights keep the momentum and
-    energy of every pair exactly. ``collisions[c]`` is the number of collisions.
+    Cell ``c`` holds markers ``cell_start[c]`` to ``cell_start[c + 1] - 1`` and has
+    ``candidates[c]`` pairs (`dsmc_count`). Candidate ``k`` picks two different markers
+    at random and collides with the probability ``sigma g w_pair / (sigma_g_max
+    w_max)``, where ``w_pair`` is the larger weight of the pair; a ``sigma g`` above the
+    bound raises the bound. A collision turns the relative velocity (see ``_scatter``);
+    the marker of the larger weight changes only with the probability ``w_light /
+    w_heavy``, so equal weights keep the momentum and energy of every pair exactly.
+    ``collisions[c]`` is the number of collisions. The random numbers are a function of
+    ``seed`` (new for every call; it may be that of ``dsmc_count``), the cell and ``k``.
     """
     # fmt: off
     #$ omp parallel for schedule(dynamic, 16)
@@ -192,13 +198,13 @@ def dsmc_collide_intra(
     for cell in range(collisions.shape[0]):
         _collide_cell(
             cell,
-            offsets,
+            candidates,
             cell_start,
             velocities,
             weights,
             sigma_g_max,
             weight_max,
-            uniforms,
+            seed,
             collisions,
             mass,
             sigma_coef,

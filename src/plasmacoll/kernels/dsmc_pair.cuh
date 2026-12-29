@@ -6,8 +6,12 @@
 #define PLASMACOLL_DSMC_PAIR_CUH
 
 #include "cunumpy/array_view.cuh"
+#include "plasmacoll/kernels/draws.cuh"
 
 #define PLASMACOLL_DSMC_TWO_PI 6.283185307179586
+
+// What the counters of a cell are for (CellDraws::bits); ROUNDING is that of dsmc_count.
+enum DsmcDraw { CANDIDATE = 0, ANGLE = 1, HEAVIER = 2, ROUNDING = 3 };
 
 // sigma(g) g = sigma_coef g^exponent of marker ia of va and ib of vb.
 template <typename Real>

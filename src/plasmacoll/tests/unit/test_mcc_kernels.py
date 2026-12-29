@@ -19,8 +19,10 @@ from plasmacoll.kernels.mcc_collide import kernel as MCC_COLLIDE
 from plasmacoll.mcc import _geometric_candidates
 from plasmacoll.tests.unit._helpers import M_E, M_HE
 
-#: The density factors of two backgrounds without a profile.
+#: The density and thermal factors of two backgrounds without a profile.
 UNIFORM_GAS = np.empty((2, 0))
+#: A seed that fills all 63 bits.
+SEED = 2**63 - 12345678901
 
 
 def _operator(scattering: str, sharing: str) -> MonteCarloCollisions:
@@ -65,8 +67,6 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
     candidates = np.sort(rng.choice(num, num_candidates, replace=False)).astype(
         np.int64
     )
-    normals = rng.standard_normal((3 * plan.num_backgrounds, num_candidates))
-    uniforms = rng.random((6, num_candidates))
     fastest = float(np.sqrt(np.max(np.sum(start**2, axis=0)))) + 1.0e5
     nu_max = mcc.frequency_bound("e", fastest)
     dt = 0.7 / nu_max
@@ -82,7 +82,7 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
         with xp.kernels.use_host_kernel_implementation(implementation):
             MCC_COLLIDE(
                 velocities[0], velocities[1], velocities[2], weights, candidates,
-                normals, uniforms, UNIFORM_GAS, nu_max, dt, M_E, *plan.arguments,
+                SEED, -1.0, UNIFORM_GAS, UNIFORM_GAS, nu_max, dt, M_E, *plan.arguments,
                 counts, weight_sums, parents, electrons, ions, energy,
             )  # fmt: skip
         made = counts[-1]
@@ -104,7 +104,7 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
 
 
 def _run_versions(
-    mcc, start, weights, alive, candidates, normals, uniforms, factors, nu_max, dt
+    mcc, start, weights, alive, candidates, stratum, density, thermal, nu_max, dt
 ):
     """The step of the NumPy, the C++ and the emulated CUDA kernel, products by parent."""
     plan = mcc.kernel_plan("e")
@@ -122,9 +122,9 @@ def _run_versions(
         energy = np.zeros(1)
         arguments = (
             rows[0], rows[1], rows[2], weights, chosen,
-            np.ascontiguousarray(normals[:, columns]),
-            np.ascontiguousarray(uniforms[:, columns]),
-            np.ascontiguousarray(factors[:, columns]) if factors.size else factors,
+            SEED, stratum,
+            np.ascontiguousarray(density[:, columns]) if density.size else density,
+            np.ascontiguousarray(thermal[:, columns]) if thermal.size else thermal,
             nu_max, dt, M_E, *plan.arguments,
             counts, weight_sums, parents, electrons, ions, energy,
         )  # fmt: skip
@@ -154,27 +154,30 @@ def _run_versions(
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("bound", [0.01, 0.7, 30.0])
-@pytest.mark.parametrize("profiled", [False, True])
-def test_the_versions_agree(dtype, bound: float, profiled: bool) -> None:
+@pytest.mark.parametrize("profiled", ["", "density", "thermal", "both"])
+@pytest.mark.parametrize("stratum", [-1.0, 0.3])
+def test_the_versions_agree(dtype, bound, profiled, stratum) -> None:
     """C++, NumPy and the emulated CUDA kernel, with dead, slow and too fast markers."""
     mcc = _operator("vahedi_surendra", "opal")
     rng = np.random.default_rng(8)
     num, num_candidates = 1000, 600
     start = (rng.standard_normal((3, num)) * 3.0e6).astype(dtype)
     start[:, ::7] = 0.0  # below every threshold but that of the elastic processes
-    alive = rng.random(num) < 0.8
+    # the stratum goes by the place among the candidates, which the dead ones change
+    alive = (rng.random(num) < 0.8) | (stratum >= 0.0)
     candidates = np.sort(rng.choice(num, num_candidates, replace=False))
     # a third of the markers lie above this bound, some of them far above it
     nu_max = 0.6 * mcc.frequency_bound("e", 4.0e6)
+    factors = rng.uniform(0.3, 1.0, (2, num_candidates))
     outputs = _run_versions(
         mcc,
         start,
         rng.uniform(0.5, 1.5, num),
         alive,
         candidates.astype(np.int64),
-        rng.standard_normal((6, num_candidates)),
-        rng.random((6, num_candidates)),
-        rng.uniform(0.3, 1.0, (2, num_candidates)) if profiled else UNIFORM_GAS,
+        stratum,
+        factors if profiled in ("density", "both") else UNIFORM_GAS,
+        factors[::-1] if profiled in ("thermal", "both") else UNIFORM_GAS,
         nu_max,
         bound / nu_max,
     )
@@ -231,8 +234,6 @@ def test_mcc_kernel_takes_float32_velocities() -> None:
     candidates = np.sort(rng.choice(num, num_candidates, replace=False)).astype(
         np.int64
     )
-    normals = rng.standard_normal((3 * plan.num_backgrounds, num_candidates))
-    uniforms = rng.random((6, num_candidates))
     nu_max = mcc.frequency_bound(
         "e", float(np.sqrt(np.max(np.sum(start**2.0, axis=0)))) + 1e5
     )
@@ -247,7 +248,7 @@ def test_mcc_kernel_takes_float32_velocities() -> None:
         energy = np.zeros(1)
         MCC_COLLIDE(
             velocities[0], velocities[1], velocities[2], weights, candidates,
-            normals, uniforms, UNIFORM_GAS, nu_max, dt, M_E, *plan.arguments,
+            SEED, -1.0, UNIFORM_GAS, UNIFORM_GAS, nu_max, dt, M_E, *plan.arguments,
             counts, weight_sums, parents, electrons, ions, energy,
         )  # fmt: skip
         made = counts[-1]
