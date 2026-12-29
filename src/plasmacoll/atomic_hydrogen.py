@@ -50,6 +50,15 @@ T))^(3/2)`` (``g_n = 2 n^2`` over the electron's 2 and the proton's 1), which
 is ``8 n^2 a_0^3 (pi Ry / T)^(3/2)``: the printed prefactor is 8 times too
 small. `three_body_recombination_rate` uses the exact Saha factor, with the
 Vriens and Smeets ionization rate.
+
+The states 2s and 2p on their own: `subshell_excitation_fit` (1s -> 2s, 2p,
+eq. (4), table 1), `subshell_ionization_fit` (eq. (14), table 3),
+`electron_mixing_fit` (e + 2s -> e + 2p, eq. (8)) and
+`proton_mixing_cross_section` (H+ + 2s -> H+ + 2p, N. R. Badnell et al.,
+arXiv:2108.09166 (2021)). Eq. (8) prints ``8.617 / E ln(1.14e4 E)`` in units of
+1e-15 cm^2; the Born prefactor of this transition is
+``8 pi / 3 a_0^2 Ry 27 = 8.618e-14 cm^2 eV``, the same digits 10 times larger,
+and `electron_mixing_fit` uses 1e-14 cm^2.
 """
 
 from __future__ import annotations
@@ -58,21 +67,31 @@ import math
 
 import numpy as np
 from methodcard import Rule, method
-from plasma_params.units import to_array
+from plasma_params.units import to_array, to_unit
 
-from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PLANCK
+from plasmacoll.constants import (
+    ELECTRON_MASS,
+    ELEMENTARY_CHARGE,
+    PLANCK,
+    PROTON_MASS,
+)
+from plasmacoll.cross_sections import CrossSection
 from plasmacoll.janev import HydrogenFit
 
 __all__ = [
     "HYDROGEN_RYDBERG",
     "JOHNSON_MAX_LEVEL",
+    "electron_mixing_fit",
     "excitation_fit",
     "gaunt_coefficients",
     "hydrogen_atom_processes",
     "ionization_energy",
     "ionization_fit",
     "oscillator_strength",
+    "proton_mixing_cross_section",
     "radiative_recombination_rate",
+    "subshell_excitation_fit",
+    "subshell_ionization_fit",
     "three_body_recombination_rate",
     "transition_energy",
     "vriens_smeets_excitation_rate",
@@ -104,6 +123,32 @@ _EXCITATION_1_2 = (
     0.228, 0.1865, 0.5025,
     (4.4979, 1.4182, -20.877, 49.735, -46.249, 17.442),
 )  # fmt: skip
+#: Eq. (4), table 1, 1s -> 2s and 1s -> 2p.
+_EXCITATION_1S_2L = {
+    "2s": (
+        0.114, 0.0575, 0.1795,
+        (0.0, 0.88606, -2.7990, 5.9451, -7.6948, 4.4152),
+    ),
+    "2p": (
+        0.114, 0.129, 0.323,
+        (4.5146, 0.43563, -17.995, 45.247, -42.229, 15.446),
+    ),
+}  # fmt: skip
+#: Eq. (14), table 3: A_0..A_5 of the ionization of 2s and 2p.
+_IONIZATION_2L = {
+    "2s": (0.20901, -0.16481, 0.13873, 0.73025, -0.34957, 0.0),
+    "2p": (0.13197, 0.033285, 0.21332, 1.0058, -0.83918, 0.29989),
+}
+#: Eq. (8), e + 2s -> e + 2p: the prefactor [1e-14 cm^2 eV] and the factor in the
+#: logarithm [1/eV]; the report prints 1e-15 cm^2 (see the module docstring).
+_MIXING_EQ8 = (8.617, 1.14e4)
+#: The Bohr radius [m].
+_BOHR_RADIUS = 5.29177210903e-11
+#: 2s -> 2p1/2 (the Lamb shift) and 2s -> 2p3/2: the share of the dipole factor
+#: ``(2 j + 1) / 6`` and the frequency of the splitting [Hz] (NIST).
+_FINE_STRUCTURE_2S_2P = ((1.0 / 3.0, 1.05784e9), (2.0 / 3.0, 9.9112e9))
+#: The dipole factor of 2s -> 2p, ``6 n^2 l (n^2 - l^2)`` with n = 2, l = 1.
+_DIPOLE_2S_2P = 72.0
 #: Eq. (5): (alpha, A_0..A_4) for 1s -> n = 3, 4, 5 (table 2) and 2 -> 3 (sec. 2.1.1 B).
 _EXCITATION_EQ5: dict[tuple[int, int], tuple[float, tuple[float, ...]]] = {
     (1, 3): (0.38277, (0.75448, 0.42956, -0.58288, 1.0693, 0.0)),
@@ -191,19 +236,24 @@ def oscillator_strength(n: int, m: int) -> float:
     return 32.0 / (3.0 * math.sqrt(3.0) * math.pi) * n / m**3 / y**3 * gaunt
 
 
-def _excitation_1_2(energy: np.ndarray) -> np.ndarray:
+def _eq4(a: float, b: float, c: float, coefficients: tuple[float, ...]):
     """Eq. (4): linear to 11.56 eV, constant to 12.23 eV, then the Bethe-like fit."""
-    a, b, c, coefficients = _EXCITATION_1_2
-    delta_e = 10.2
-    x = energy / delta_e
-    series = coefficients[0] * np.log(x) + sum(
-        coefficients[j] / x ** (j - 1) for j in range(1, 6)
-    )
-    high = _SIGMA0 / (delta_e * x) * series
-    sigma = np.where(
-        energy <= 11.56, a + b * (energy - delta_e), np.where(energy <= 12.23, c, high)
-    )
-    return _A2 * sigma
+
+    def fit(energy: np.ndarray) -> np.ndarray:
+        delta_e = 10.2
+        x = energy / delta_e
+        series = coefficients[0] * np.log(x) + sum(
+            coefficients[j] / x ** (j - 1) for j in range(1, 6)
+        )
+        high = _SIGMA0 / (delta_e * x) * series
+        sigma = np.where(
+            energy <= 11.56,
+            a + b * (energy - delta_e),
+            np.where(energy <= 12.23, c, high),
+        )
+        return _A2 * sigma
+
+    return fit
 
 
 def _eq5(delta_e: float, alpha: float, a: tuple[float, ...]):
@@ -336,7 +386,7 @@ def excitation_fit(n: int, m: int) -> HydrogenFit:
     if (n, m) == (1, 2):
         return HydrogenFit(
             "e_h_excitation_1_2", reaction, "eq. (4), table 1", 10.2, "lab",
-            _excitation_1_2,
+            _eq4(*_EXCITATION_1_2),
         )  # fmt: skip
     if (n, m) in _EXCITATION_EQ5:
         threshold = _EXCITATION_EQ5_THRESHOLD.get((n, m), transition_energy(n, m))
@@ -465,6 +515,237 @@ def ionization_fit(n: int) -> HydrogenFit:
         f"e_h_ionization_{n}", reaction, "eqs. (15), (16), Johnson (1972)",
         threshold, "lab", _johnson_ionization(n),
     )  # fmt: skip
+
+
+def _check_subshell(subshell: str) -> None:
+    if subshell not in _EXCITATION_1S_2L:
+        raise ValueError(f"the subshell must be '2s' or '2p', not {subshell!r}")
+
+
+def _subshell_rules() -> dict:
+    """The SymPy rules of the fits of 2s and 2p (for the tests)."""
+    import sympy
+
+    f = sympy.Float
+    e = sympy.symbols("energy", positive=True)
+    x = e / f(10.2)
+    a = _EXCITATION_1S_2L["2p"][3]
+    excitation = f(_SIGMA0) / e * f(1.0e-20)
+    excitation *= f(a[0]) * sympy.log(x) + sum(
+        f(a[j]) / x ** (j - 1) for j in range(1, 6)
+    )
+    threshold = f(13.6) / 4
+    a = _IONIZATION_2L["2s"]
+    ionization = f(1.0e-17) / (threshold * e)
+    ionization *= f(a[0]) * sympy.log(e / threshold) + sum(
+        f(a[j]) * (1 - threshold / e) ** j for j in range(1, 6)
+    )
+    born = f(_BOHR_RADIUS) ** 2 * f(HYDROGEN_RYDBERG) * 72 * sympy.pi / e
+    return {
+        "excitation": Rule(
+            excitation,
+            implementation=lambda energy: subshell_excitation_fit("2p")(energy),
+            ranges={"energy": (13.0, 1.0e3)},
+        ),
+        "ionization": Rule(
+            ionization,
+            implementation=lambda energy: subshell_ionization_fit("2s")(energy),
+            ranges={"energy": (4.0, 1.0e3)},
+        ),
+        "mixing": Rule(
+            born * sympy.log(f(1.14e4) * e),
+            implementation=lambda energy: electron_mixing_fit()(energy),
+            ranges={"energy": (0.1, 1.0e3)},
+            rtol=1.0e-3,
+        ),
+    }
+
+
+@method(
+    equations={
+        "excitation": r"\sigma_{1s\to2l} = \begin{cases} a + b(E - \Delta E) & E \le 11.56\ \mathrm{eV} \\ c & E \le 12.23\ \mathrm{eV} \\ \dfrac{\sigma_0}{\Delta E\,x}\Big[A_0\ln x + \sum_{j=1}^{5} A_j x^{1-j}\Big] & \text{above} \end{cases}, \qquad \sigma_0 = 5.984, \ x = \frac{E}{\Delta E}, \ \Delta E = 10.2\ \mathrm{eV}",
+    },
+    assumptions=(
+        r"$\sigma$ in $10^{-16}$ cm$^2$, lab frame; the parameters of 2s and 2p in table 1",
+        r"2s and 2p are fitted on their own: their sum is not exactly the $n = 2$ fit of `excitation_fit`",
+    ),
+    references=(
+        "[Janev, Reiter and Samm, Jül-4105 (2003)](https://eirene.de/Documentation/report_4105.pdf), eq. (4), table 1",
+    ),
+    components=("plasmacoll.janev.HydrogenFit",),
+    symbolic=lambda: {"excitation": _subshell_rules()["excitation"]},
+)
+def subshell_excitation_fit(subshell: str) -> HydrogenFit:
+    """Return the fit of ``e + H(1s) -> e + H(2s)`` or ``H(2p)``, in the lab frame.
+
+    Args:
+        subshell: ``"2s"`` or ``"2p"``.
+    """
+    _check_subshell(subshell)
+    return HydrogenFit(
+        f"e_h_excitation_1s_{subshell}", f"e + H(1s) -> e + H({subshell})",
+        "eq. (4), table 1", 10.2, "lab", _eq4(*_EXCITATION_1S_2L[subshell]),
+    )  # fmt: skip
+
+
+@method(
+    equations={
+        "ionization": r"\sigma = \frac{10^{-13}}{I E}\Big[A_0\ln\frac{E}{I} + \sum_{j=1}^{5} A_j\Big(1 - \frac{I}{E}\Big)^j\Big]\ \mathrm{cm}^2, \qquad I = 3.4\ \mathrm{eV}",
+    },
+    assumptions=(
+        r"the parameters of 2s and 2p in table 3; lab frame",
+        r"stated accuracy 10 to 30 % up to 40 eV and 10 % above",
+    ),
+    references=(
+        "[Janev, Reiter and Samm, Jül-4105 (2003)](https://eirene.de/Documentation/report_4105.pdf), eq. (14), table 3",
+    ),
+    components=("plasmacoll.janev.HydrogenFit",),
+    symbolic=lambda: {"ionization": _subshell_rules()["ionization"]},
+)
+def subshell_ionization_fit(subshell: str) -> HydrogenFit:
+    """Return the fit of ``e + H(2s) -> 2e + H+`` or of ``H(2p)``, in the lab frame.
+
+    Args:
+        subshell: ``"2s"`` or ``"2p"``.
+    """
+    _check_subshell(subshell)
+    threshold = ionization_energy(2)
+    return HydrogenFit(
+        f"e_h_ionization_{subshell}", f"e + H({subshell}) -> 2e + H+",
+        "eq. (14), table 3", threshold, "lab",
+        _eq14(threshold, _IONIZATION_2L[subshell]),
+    )  # fmt: skip
+
+
+def _eq8(energy: np.ndarray) -> np.ndarray:
+    prefactor, factor = _MIXING_EQ8
+    return _CM2 * 1.0e-14 * prefactor / energy * np.maximum(np.log(factor * energy), 0)
+
+
+@method(
+    equations={
+        "mixing": r"\sigma_{2s\to2p} = \frac{8.617\times10^{-14}}{E}\ln\big(1.14\times10^4 E\big)\ \mathrm{cm^2}, \qquad 8.617\times10^{-14}\ \mathrm{cm^2\,eV} \simeq 72\,\pi a_0^2 R_y",
+    },
+    assumptions=(
+        r"$E$ in eV; Born approximation; zero below $8.8\times10^{-5}$ eV, where the logarithm is negative",
+        r"the report prints $10^{-15}$ cm$^2$; the Born prefactor $\frac{8\pi}{3} a_0^2 R_y \cdot 27$ (27 $a_0^2$ the squared dipole of 2s-2p) has the same digits and is 10 times larger, so $10^{-14}$ is used",
+        r"2s and 2p degenerate (no threshold)",
+    ),
+    references=(
+        "[Janev, Reiter and Samm, Jül-4105 (2003)](https://eirene.de/Documentation/report_4105.pdf), eq. (8)",
+    ),
+    components=("plasmacoll.janev.HydrogenFit",),
+    symbolic=lambda: {"mixing": _subshell_rules()["mixing"]},
+)
+def electron_mixing_fit() -> HydrogenFit:
+    """Return the fit of ``e + H(2s) -> e + H(2p)``, in the lab frame.
+
+    Eq. (8) with its exponent corrected (see the module docstring).
+    """
+    return HydrogenFit(
+        "e_h_mixing_2s_2p", "e + H(2s) -> e + H(2p)",
+        "eq. (8), 1e-14 for the printed 1e-15 cm^2", 0.0, "lab", _eq8,
+    )  # fmt: skip
+
+
+def _proton_mixing(energy: np.ndarray, mass: float) -> np.ndarray:
+    """Eqs. (5) to (7), (16) and (17) of Badnell et al. (2021), summed over 2p1/2, 2p3/2."""
+    mu = mass / ELECTRON_MASS
+    speed = np.sqrt(2.0 * energy * ELEMENTARY_CHARGE / mass)
+    total = np.zeros_like(energy)
+    for share, frequency in _FINE_STRUCTURE_2S_2P:
+        p1 = 0.5 * share
+        area = _BOHR_RADIUS**2 * mu * HYDROGEN_RYDBERG / (2.0 * energy)
+        area = area * share * _DIPOLE_2S_2P  # P_1 R_1^2
+        cutoff = 1.12 * speed / (2.0 * math.pi * frequency)
+        ratio = cutoff / np.sqrt(area / p1)
+        far = 2.0 / 3.0 + 2.0 * np.log(np.maximum(ratio, 1.0))
+        near = 2.0 / 3.0 * np.minimum(ratio, 1.0) ** 3
+        total = total + math.pi * area * np.where(ratio >= 1.0, far, near)
+    return total
+
+
+def _proton_mixing_rules() -> dict:
+    """The SymPy rule of `proton_mixing_cross_section` above 1 eV (for the tests)."""
+    import sympy
+
+    e = sympy.symbols("energy", positive=True)
+    f = sympy.Float
+    mass = f(0.5 * PROTON_MASS)
+    speed = sympy.sqrt(2 * e * f(ELEMENTARY_CHARGE) / mass)
+    total = 0
+    for share, frequency in (
+        (sympy.Rational(1, 3), 1.05784e9),
+        (sympy.Rational(2, 3), 9.9112e9),
+    ):
+        p1 = share / 2
+        r1 = sympy.sqrt(
+            f(_BOHR_RADIUS) ** 2
+            * mass
+            / f(ELECTRON_MASS)
+            * f(13.6)
+            / (2 * e)
+            * share
+            * 72
+            / p1
+        )
+        rc = f(1.12) * speed / (2 * sympy.pi * f(frequency))
+        total += sympy.pi * p1 * r1**2 * (sympy.Rational(2, 3) + 2 * sympy.log(rc / r1))
+    return {
+        "far": Rule(
+            total,
+            implementation=lambda energy: _proton_mixing(
+                np.asarray(energy, dtype=float), 0.5 * PROTON_MASS
+            ),
+            ranges={"energy": (1.0, 1.0e3)},
+        )
+    }
+
+
+@method(
+    equations={
+        "far": r"\sigma_j(E) = \pi P_1 R_1^2\Big[\frac23 + 2\ln\frac{R_c}{R_1}\Big] \quad (R_c \ge R_1), \qquad \sigma_j(E) = \frac{2\pi}{3} P_1 R_1^2\Big(\frac{R_c}{R_1}\Big)^3 \quad (R_c < R_1)",
+        "radius": r"P_1 R_1^2 = \frac{a_0^2\,\mu}{2 m_e}\,\frac{R_y}{E}\,D_j, \qquad D_j = 72\,\frac{2j + 1}{6}, \qquad P_1 = \frac12\,\frac{2j + 1}{6}",
+        "cutoff": r"R_c = \frac{1.12\,\hbar v}{\Delta E_j}, \qquad \frac{\Delta E_{1/2}}{h} = 1.058\ \mathrm{GHz}, \quad \frac{\Delta E_{3/2}}{h} = 9.911\ \mathrm{GHz}",
+        "sum": r"\sigma_{2s\to2p} = \sigma_{1/2} + \sigma_{3/2}",
+    },
+    assumptions=(
+        r"impact-parameter theory of Pengelly and Seaton, modified at small impact parameters (P proportional to $R/R_1$ below $R_1$); $E$ the energy of the relative motion",
+        r"the rate is 5 to 8 % below the quantum-mechanical one of Guzmán et al. (2017) from 5000 to 20000 K, 18 % at 1000 K and 45 % at 100 K",
+        r"no Debye cut-off: at electron temperatures of 1 to 5 eV it lowers the rate by up to 2 % at $10^{19}$ m$^{-3}$ and 16 % at $10^{20}$ m$^{-3}$",
+    ),
+    references=(
+        "[Badnell et al., H, He-like recombination spectra IV (2021)](https://arxiv.org/abs/2108.09166), eqs. (3), (5)-(7), (16), (17)",
+        "[Guzmán et al., Mon. Not. R. Astron. Soc. 467, 3944 (2017)](https://arxiv.org/abs/1701.07913), table 1 (the tests)",
+        "[NIST Atomic Spectra Database](https://physics.nist.gov/asd) (the splittings)",
+    ),
+    components=("plasmacoll.cross_sections.CrossSection",),
+    symbolic=_proton_mixing_rules,
+)
+def proton_mixing_cross_section(
+    mass: float = 0.5 * PROTON_MASS, max_energy: float = 1.0e4, num: int = 301
+) -> CrossSection:
+    """Return the cross section of ``H+ + H(2s) -> H+ + H(2p)`` in the centre-of-mass frame.
+
+    Args:
+        mass: The reduced mass of the ion and the atom in kg (half a proton
+            mass for H; about twice that for D).
+        max_energy: The last tabulated energy in eV (or a Quantity).
+        num: The number of points, spaced logarithmically from 1e-5 eV.
+
+    Raises:
+        ValueError: If the mass is not positive.
+    """
+    mass = to_unit(mass, "kg", "mass")
+    if not mass > 0.0:
+        raise ValueError("the reduced mass must be > 0")
+    energy = np.geomspace(1.0e-5, to_unit(max_energy, "eV", "max_energy"), num)
+    return CrossSection(
+        energy=energy,
+        sigma=_proton_mixing(energy, mass),
+        threshold=0.0,
+        label="H+ + H(2s) -> H+ + H(2p): Badnell et al. (2021)",
+    )
 
 
 def _vs_b(n: int) -> float:

@@ -14,16 +14,20 @@ from plasmacoll import (
     rate_coefficient,
 )
 from plasmacoll.atomic_hydrogen import (
+    electron_mixing_fit,
     excitation_fit,
     gaunt_coefficients,
     ionization_energy,
     ionization_fit,
     oscillator_strength,
+    proton_mixing_cross_section,
+    subshell_excitation_fit,
+    subshell_ionization_fit,
     transition_energy,
     vriens_smeets_excitation_rate,
     vriens_smeets_ionization_rate,
 )
-from plasmacoll.constants import ELECTRON_MASS
+from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, PROTON_MASS
 
 #: 1e-16 cm^2 in m^2
 A2 = 1.0e-20
@@ -222,3 +226,66 @@ def test_vriens_smeets_rejects_bad_levels():
         vriens_smeets_excitation_rate(3, 3, 1.0)
     with pytest.raises(ValueError):
         vriens_smeets_ionization_rate(0, 1.0)
+
+
+def test_the_subshells_add_up_to_the_fits_of_n_2() -> None:
+    energy = np.geomspace(12.5, 1.0e3, 200)
+    excitation = sum(subshell_excitation_fit(key)(energy) for key in ("2s", "2p"))
+    assert excitation == pytest.approx(excitation_fit(1, 2)(energy), rel=0.10, abs=0.0)
+    energy = np.geomspace(5.0, 1.0e3, 200)
+    ionization = 0.25 * subshell_ionization_fit("2s")(energy)
+    ionization += 0.75 * subshell_ionization_fit("2p")(energy)
+    assert ionization == pytest.approx(ionization_fit(2)(energy), rel=0.15, abs=0.0)
+
+
+def test_an_unknown_subshell_is_refused() -> None:
+    for fit in (subshell_excitation_fit, subshell_ionization_fit):
+        with pytest.raises(ValueError, match="2s"):
+            fit("3d")
+
+
+def test_the_electron_mixing_has_the_prefactor_of_the_born_approximation() -> None:
+    # 8 pi / 3 a_0^2 Ry |<2s|r|2p>|^2, the squared radial integral 27 a_0^2
+    born = 8.0 * math.pi / 3.0 * 5.29177210903e-11**2 * 13.6057 * 27.0
+    fit = electron_mixing_fit()
+    energies = np.array([1.0, 100.0])
+    slope = np.diff(fit(energies) * energies)[0] / math.log(100.0)
+    assert slope == pytest.approx(born, rel=1.0e-3)
+    # negative logarithm: zero, not negative
+    assert fit(1.0e-5) == 0.0
+    table = fit.cross_section()
+    assert np.min(np.asarray(table.sigma)) > 0.0 and table.threshold == 0.0
+
+
+@pytest.mark.parametrize(
+    ("kelvin", "quantum"),
+    # Guzman et al. (2017), table 1, QM: 2s -> 2p1/2 plus 2s -> 2p3/2 [cm^3/s]
+    [
+        (5.0e3, 2.92e-4 + 2.24e-4),
+        (1.0e4, 2.49e-4 + 2.30e-4),
+        (1.5e4, 2.24e-4 + 2.26e-4),
+        (2.0e4, 2.07e-4 + 2.20e-4),
+    ],
+)
+def test_the_proton_mixing_rate_is_near_the_quantum_mechanical_one(
+    kelvin, quantum
+) -> None:
+    mass = 0.5 * PROTON_MASS
+    kt = kelvin * 1.380649e-23 / ELEMENTARY_CHARGE
+    energy = np.geomspace(1.0e-5 * kt, 40.0 * kt, 4000)
+    sigma = np.asarray(proton_mixing_cross_section(mass)(energy))
+    integral = np.trapezoid(sigma * energy * np.exp(-energy / kt), energy) / kt**2
+    speed = math.sqrt(8.0 * kt * ELEMENTARY_CHARGE / (math.pi * mass))
+    assert 1.0e6 * speed * integral == pytest.approx(quantum, rel=0.10)
+
+
+def test_the_proton_mixing_depends_on_the_speed_only() -> None:
+    # the same speed at twice the reduced mass and energy, as for D+ and D
+    light = proton_mixing_cross_section(0.5 * PROTON_MASS, 1.0e3)
+    heavy = proton_mixing_cross_section(PROTON_MASS, 2.0e3)
+    energy = np.geomspace(1.0e-3, 5.0e2, 50)
+    assert np.asarray(heavy(2.0 * energy)) == pytest.approx(
+        np.asarray(light(energy)), rel=2.0e-2, abs=0.0
+    )
+    with pytest.raises(ValueError, match="mass"):
+        proton_mixing_cross_section(0.0)
