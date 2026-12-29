@@ -27,6 +27,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
+- `import plasmacoll` loads its modules on first use.
 - The implicit steps of the Landau collisions run in a compiled kernel (`landau_step`), one cell
   after the other with its arrays in the cache: 1.7 to 7 times faster on four threads. The solution is the same.
   The Gaussians of the density serve the score too, and a species that has moved by less than the
