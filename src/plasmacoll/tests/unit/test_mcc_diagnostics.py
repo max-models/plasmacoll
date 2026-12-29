@@ -1,0 +1,228 @@
+"""The deferred collision diagnostics stay in their arrays until they are read."""
+
+from __future__ import annotations
+
+import cunumpy as xp
+import numpy as np
+import pytest
+from cunumpy.kernel_testing import emulation_compiler
+
+from plasmacoll import CollisionProcess, MonteCarloCollisions, NeutralBackground
+from plasmacoll.mcc import MCCDiagnostics
+from plasmacoll.tests.unit._helpers import M_E, M_HE, constant
+
+
+def _deferred(counts, weights, energy, warn=None):
+    diagnostics = MCCDiagnostics(candidates=5, collision_probability=0.25)
+    names = ("elastic:gas", "ionization:gas")
+    diagnostics._set_deferred(names, counts, weights, energy, warn)
+    return diagnostics
+
+
+def test_device_arrays_are_read_back_on_the_first_access() -> None:
+    counts = np.array([4, 1, 2, 1, 1, 0, 3], dtype=np.int64)
+    weights = np.array([8.0, 2.0])
+    energy = np.array([0.25])
+    warnings = []
+    diagnostics = _deferred(counts, weights, energy, warnings.append)
+    assert diagnostics.candidates == 5
+    assert diagnostics.collision_probability == pytest.approx(0.25)
+    names, device_counts, device_weights, device_energy = diagnostics.device_arrays()
+    assert names == ("elastic:gas", "ionization:gas")
+    assert device_counts.tolist() == [4, 1]
+    assert device_weights.tolist() == [8.0, 2.0]
+    assert device_energy.tolist() == [0.25]
+    assert diagnostics.null_collisions == 2
+    assert diagnostics.counts == {"elastic:gas": 4, "ionization:gas": 1}
+    assert diagnostics.weights == {"elastic:gas": 8.0, "ionization:gas": 2.0}
+    assert diagnostics.forced == {"ionization:gas": 3}
+    assert diagnostics.bound_violations == 1
+    assert diagnostics.energy_change == pytest.approx(0.25)
+    assert diagnostics.real_collisions == 5
+    assert warnings == [1]
+    assert diagnostics.device_arrays() is None
+
+
+def test_a_device_record_does_not_call_remove_without_a_removing_process() -> None:
+    """A species whose processes only scatter calls no ``remove`` (which reads the
+    device mask on CuPy); one with a removing process does."""
+
+    class Markers:
+        def __init__(self):
+            self.removed = []
+
+        @property
+        def positions(self):
+            return xp.zeros((4, 1))
+
+        @property
+        def velocities(self):
+            return xp.ones((4, 3)) * 1.0e6
+
+        @property
+        def weights(self):
+            return xp.ones(4)
+
+        def add(self, positions, velocities, weights):
+            pass
+
+        def remove(self, mask):
+            self.removed.append(xp.to_numpy(mask).copy())
+
+    elastic = CollisionProcess("elastic", "gas", constant(1.0e-18))
+    attachment = CollisionProcess(
+        "attachment", "gas", constant(1.0e-18), products={"negative_ion": "neg"}
+    )
+    scattering = MonteCarloCollisions(
+        species_masses={"e": M_E},
+        backgrounds=[NeutralBackground("gas", 1e20, 0.0, M_HE)],
+        processes={"e": [elastic]},
+        seed=1,
+    )
+    markers = Markers()
+    scattering.collide_species({"e": markers}, dt=1.0e-6)
+    assert markers.removed == []
+    removing = MonteCarloCollisions(
+        species_masses={"e": M_E, "neg": M_E},
+        backgrounds=[NeutralBackground("gas", 1e20, 0.0, M_HE)],
+        processes={"e": [attachment]},
+        seed=1,
+    )
+    removing.collide_species({"e": markers}, dt=1.0e-6, untracked={})
+    assert len(markers.removed) == 1
+    assert np.any(markers.removed[0])
+
+
+def test_the_kernel_plan_keeps_cross_section_tables_on_the_device() -> None:
+    from cunumpy.kernel_testing import run_in_fake_cupy_subprocess
+
+    code = """
+import cunumpy as xp
+from plasmacoll import (
+    CollisionProcess,
+    CrossSection,
+    MonteCarloCollisions,
+    NeutralBackground,
+)
+
+mcc = MonteCarloCollisions(
+    species_masses={"e": 9.1093837015e-31},
+    backgrounds=[NeutralBackground("gas", 1.0e20, 0.0, 6.646e-27)],
+    processes={
+        "e": [
+            CollisionProcess(
+                "elastic", "gas", CrossSection([0.0, 100.0], [1.0e-20, 1.0e-20])
+            )
+        ]
+    },
+    seed=1,
+)
+with xp.profiling.count_transfers() as transfers:
+    plan = mcc.kernel_plan("e")
+assert plan is not None
+assert not [e for e in transfers.events if e.kind == "to_host"], transfers.report()
+assert any(xp.is_gpu(a) for a in plan.arguments)
+with xp.profiling.count_transfers() as transfers:
+    plan.device_arguments()
+assert not [e for e in transfers.events if e.kind == "to_host"], transfers.report()
+print("PLAN_OK")
+"""
+    result = run_in_fake_cupy_subprocess(
+        code, env={"CUNUMPY_BACKEND": "cupy"}, timeout=300
+    )
+    assert "PLAN_OK" in result.stdout
+
+
+@pytest.mark.skipif(
+    emulation_compiler() is None, reason="no C++ compiler for emulation"
+)
+def test_the_deferred_kernel_path_matches_the_host_read() -> None:
+    from cunumpy.kernel_testing import run_in_fake_cupy_subprocess
+
+    code = """
+import cunumpy as xp
+from cunumpy.kernel_testing import emulated_launches
+
+from plasmacoll import CollisionProcess, MonteCarloCollisions, NeutralBackground
+from plasmacoll.tests.unit._helpers import M_E, M_HE, constant
+import plasmacoll.mcc as mcc_module
+
+mcc_module._fake_cupy = lambda: False
+
+
+def make():
+    return MonteCarloCollisions(
+        species_masses={"e": M_E},
+        backgrounds=[NeutralBackground("gas", 1.0e20, 0.0, M_HE)],
+        processes={"e": [CollisionProcess("elastic", "gas", constant(1.0e-18))]},
+        seed=3,
+    )
+
+
+num = 500
+velocities = xp.asarray([[3.0e6, 1.0e5, -2.0e5]] * num)
+positions = xp.zeros((num, 1))
+weights = xp.ones(num)
+mcc = make()
+plan = mcc.kernel_plan("e")
+assert plan is not None
+plan.device_arguments()
+with emulated_launches():
+    with xp.profiling.count_transfers() as transfers:
+        deferred = mcc.collide(
+            "e", positions, velocities, weights, 1.0e-8, deferred=True
+        )
+assert not [e for e in transfers.events if e.kind == "to_host"], transfers.report()
+diagnostics = deferred.diagnostics
+pending = diagnostics.device_arrays()
+assert pending is not None
+names, counts, weight_sums, energy = pending
+assert all(xp.is_gpu(a) for a in (counts, weight_sums, energy))
+with emulated_launches():
+    host = make().collide(
+        "e", positions, velocities, weights, 1.0e-8, deferred=False
+    )
+assert diagnostics.counts == host.diagnostics.counts
+assert diagnostics.weights == host.diagnostics.weights
+assert diagnostics.null_collisions == host.diagnostics.null_collisions
+assert diagnostics.bound_violations == host.diagnostics.bound_violations
+assert abs(diagnostics.energy_change - host.diagnostics.energy_change) <= 1e-12 * max(1.0, abs(host.diagnostics.energy_change))
+assert diagnostics.device_arrays() is None
+print("DEFERRED_MCC_OK")
+"""
+    result = run_in_fake_cupy_subprocess(
+        code,
+        env={"CUNUMPY_BACKEND": "cupy"},
+        timeout=600,
+    )
+    assert "DEFERRED_MCC_OK" in result.stdout
+
+
+def test_counters_construct_and_set_from_host_values() -> None:
+    diagnostics = MCCDiagnostics(
+        candidates=3,
+        null_collisions=1,
+        counts={"elastic": 2},
+        weights={"elastic": 4.0},
+        forced={"elastic": 1},
+        bound_violations=0,
+        collision_probability=0.5,
+        energy_change=1.5,
+    )
+    assert diagnostics.candidates == 3
+    assert diagnostics.real_collisions == 2
+    assert diagnostics.energy_change == 1.5
+    diagnostics.candidates = 7
+    diagnostics.null_collisions = 2
+    diagnostics.counts = {"attachment": 3}
+    diagnostics.weights = {"attachment": 6.0}
+    diagnostics.forced = {"attachment": 1}
+    diagnostics.bound_violations = 4
+    diagnostics.collision_probability = 0.25
+    diagnostics.energy_change = 2.5
+    assert diagnostics.real_collisions == 3
+    assert diagnostics.forced == {"attachment": 1}
+    assert diagnostics.bound_violations == 4
+    assert diagnostics.collision_probability == pytest.approx(0.25)
+    assert diagnostics.energy_change == 2.5
+    assert "candidates=7" in repr(diagnostics)
