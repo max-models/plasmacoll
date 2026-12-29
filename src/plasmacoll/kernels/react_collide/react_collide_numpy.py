@@ -16,15 +16,19 @@ import numpy as np
 from cunumpy.rng import philox4x32_10
 
 from plasmacoll.constants import ELEMENTARY_CHARGE
+from plasmacoll.kernels.collision_math import (
+    SCATTERING,
+    SHARING,
+    directions,
+    secondary_fraction,
+)
 
 #: The element type of the velocities, float32 or float64; the arithmetic is in float64.
 S = TypeVar("S", "float32", "float64")  # noqa: F821 -- kernel types
 #: The element type of the weights, likewise.
 W = TypeVar("W", "float32", "float64")  # noqa: F821 -- kernel types
 
-HARTREE_EV = 27.211386245988
-
-#: The codes of the kinds, scattering models and energy sharings (``react_cell.cuh``).
+#: The codes of the kinds (``react_cell.cuh``).
 KINDS = {
     "elastic": 0,
     "charge_transfer": 1,
@@ -34,53 +38,8 @@ KINDS = {
     "electron_ionization": 5,
     "ion_ionization": 6,
 }
-SCATTERING = {"isotropic": 0, "vahedi_surendra": 1, "okhrimovskyy": 2}
-SHARING = {"equal": 0, "uniform": 1, "opal": 2}
 #: The purposes of the random numbers of a candidate (``react_cell.cuh``).
 CANDIDATE, ANGLE, SECOND_ANGLE, SHARE = range(4)
-
-
-def _directions(
-    model: str, energy_ev: np.ndarray, uniforms: Sequence[np.ndarray], g: np.ndarray
-) -> np.ndarray:
-    """Return unit vectors ``(3, N)`` at the angle of the model about ``g`` (isotropic: any)."""
-    first, second = uniforms
-    if model == "vahedi_surendra":
-        small = energy_ev < 1.0e-6
-        safe = np.where(small, 1.0, energy_ev)
-        cosine = (2.0 + safe - 2.0 * (1.0 + safe) ** first) / safe
-        cosine = np.where(small, 1.0 - 2.0 * first, cosine)
-    elif model == "okhrimovskyy":
-        scaled = 4.0 * energy_ev / HARTREE_EV
-        xi = scaled / (1.0 + scaled)
-        cosine = 1.0 - 2.0 * first * (1.0 - xi) / (1.0 + xi * (1.0 - 2.0 * first))
-    else:
-        cosine = 1.0 - 2.0 * first
-    cosine = np.clip(cosine, -1.0, 1.0)
-    sine = np.sqrt(1.0 - cosine**2)
-    a, b = sine * np.cos(2.0 * np.pi * second), sine * np.sin(2.0 * np.pi * second)
-    if model == "isotropic":
-        return np.stack([a, b, cosine])
-    # e1 = axis x g / |axis x g|, axis the coordinate axis least aligned with g
-    axis = np.zeros_like(g)
-    axis[0] = np.abs(g[0]) <= 0.9
-    axis[1] = 1.0 - axis[0]
-    e1 = np.cross(axis, g, axis=0)
-    e1 /= np.linalg.norm(e1, axis=0)
-    return cosine * g + a * e1 + b * np.cross(g, e1, axis=0)
-
-
-def _secondary_fraction(
-    sharing: str, width: float, residual: np.ndarray, uniform: np.ndarray
-) -> np.ndarray:
-    """Return the fraction of the energy ``residual`` that the secondary electron gets."""
-    if sharing == "equal":
-        return np.full(residual.shape, 0.5)
-    if sharing == "uniform":
-        return uniform
-    safe = np.where(residual > 0.0, residual, 1.0)
-    fraction = width * np.tan(uniform * np.arctan(safe / (2.0 * width))) / safe
-    return np.where(residual > 0.0, fraction, 0.0)
 
 
 def _rounds(first: np.ndarray, second: np.ndarray, same: bool) -> list[np.ndarray]:
@@ -283,7 +242,7 @@ def react_collide(
             turned = (
                 -g
                 if name == "charge_transfer"
-                else speed * _directions(model, lookup, numbers(ANGLE), along)
+                else speed * directions(model, lookup, numbers(ANGLE), along)
             )
             u[0] = centre + (mass_b / total) * turned
             u[1] = centre - (mass_a / total) * turned
@@ -294,31 +253,31 @@ def react_collide(
                 both = split_a + split_b
                 energy = 0.5 * reduced * speed**2 + release
                 apart = np.sqrt(2.0 * energy * both / (split_a * split_b))
-                apart = apart * _directions("isotropic", lookup, numbers(ANGLE), along)
+                apart = apart * directions("isotropic", lookup, numbers(ANGLE), along)
                 u[0] = centre + (split_b / both) * apart
                 u[1] = centre - (split_a / both) * apart
         elif name == "detachment":
             fast = np.sqrt(2.0 * residual / product_mass[2])
-            u[2] = centre + fast * _directions(
+            u[2] = centre + fast * directions(
                 "isotropic", lookup, numbers(ANGLE), along
             )
         elif name != "recombination":
-            fraction = _secondary_fraction(share, width, residual, numbers(SHARE)[0])
+            fraction = secondary_fraction(share, width, residual, numbers(SHARE)[0])
             secondary = fraction * residual
             primary = residual - secondary
             fast = np.sqrt(2.0 * secondary / product_mass[2])
             if name == "electron_ionization":
-                u[0] = vb + np.sqrt(2.0 * primary / mass_a) * _directions(
+                u[0] = vb + np.sqrt(2.0 * primary / mass_a) * directions(
                     model, primary / ELEMENTARY_CHARGE, numbers(ANGLE), along
                 )
-                u[2] = vb + fast * _directions(
+                u[2] = vb + fast * directions(
                     model, secondary / ELEMENTARY_CHARGE, numbers(SECOND_ANGLE), along
                 )
             else:
                 apart = np.sqrt(2.0 * primary / reduced) * along
                 u[0] = centre + (mass_b / total) * apart
                 u[1] = centre - (mass_a / total) * apart
-                u[2] = centre + fast * _directions(
+                u[2] = centre + fast * directions(
                     "isotropic", lookup, numbers(ANGLE), along
                 )
             split[c] += change(velocities_a, weights_a, i, taken, u[0])

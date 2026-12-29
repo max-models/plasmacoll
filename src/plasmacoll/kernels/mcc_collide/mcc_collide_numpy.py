@@ -1,159 +1,136 @@
 """The null-collision Monte Carlo step of the candidates of one species.
 
-The NumPy version of the ``mcc_collide`` kernel, run without a C++ compiler; a loop over
-the candidates, slow. ``mcc_collide_cpp.cpp`` is the C++ version with the same arguments.
-`MonteCarloCollisions.collide` calls the kernel for the common case
-(`MonteCarloCollisions.kernel_plan`): tabulated cross sections, and processes of the kinds
-``elastic``, ``excitation``, ``backscatter`` and electron-impact ``ionization``. The random
-numbers are a function of the seed and the marker, the same in every version.
+The NumPy version of the ``mcc_collide`` kernel, run without a C++ compiler;
+``mcc_collide_cpp.cpp`` is the C++ version with the same arguments.
+`MonteCarloCollisions.collide` calls the kernel for tabulated cross sections
+(`MonteCarloCollisions.kernel_plan`). The random numbers are a function of the seed and the
+marker, the same in every version.
 """
 
 # mypy: ignore-errors
 
-from math import atan, cos, expm1, pi, sin, sqrt, tan
+from collections.abc import Sequence
 from typing import TypeVar
 
 import cunumpy as xp
 import numpy as np
 
+from plasmacoll.constants import ELEMENTARY_CHARGE
+from plasmacoll.kernels.collision_math import (
+    SCATTERING,
+    SHARING,
+    directions,
+    secondary_fraction,
+)
+
 #: The element type of the velocity rows: float32 or float64 storage (the markers'
-#: precision), the arithmetic in float64 for both (every load is converted with ``float``).
+#: precision), the arithmetic in float64 for both.
 S = TypeVar("S", "float32", "float64")  # noqa: F821 -- kernel types
 
-ELEMENTARY_CHARGE = 1.602176634e-19
-HARTREE_EV = 27.211386245988
 #: The golden ratio's fractional part.
 GOLDEN_STEP = 0.6180339887498949
 
-# process kinds
-SCATTER = 0
-BACKSCATTER = 1
-IONIZATION = 2
-
-# scattering models
-ISOTROPIC = 0
-VAHEDI_SURENDRA = 1
-OKHRIMOVSKYY = 2
-
-# energy sharing of ionization
-EQUAL = 0
-UNIFORM = 1
-OPAL = 2
-
-
-def _sigma(
-    energy: float,
-    table_energy: "float[:]",
-    table_sigma: "float[:]",
-    start: int,
-    length: int,
-    threshold: float,
-) -> float:
-    """The cross section at ``energy`` (eV): linear between points, held outside."""
-    if energy < threshold:
-        return 0.0
-    last = start + length - 1
-    if energy <= table_energy[start]:
-        return table_sigma[start]
-    if energy >= table_energy[last]:
-        return table_sigma[last]
-    low = start
-    high = last
-    while high - low > 1:
-        middle = (low + high) // 2
-        if table_energy[middle] <= energy:
-            low = middle
-        else:
-            high = middle
-    width = table_energy[high] - table_energy[low]
-    if width <= 0.0:
-        return table_sigma[high]
-    t = (energy - table_energy[low]) / width
-    return table_sigma[low] + t * (table_sigma[high] - table_sigma[low])
+#: The codes of the kinds of processes, by their kinematics (``mcc_event.cuh``).
+KINDS = {
+    "scatter": 0,
+    "backscatter": 1,
+    "ionization": 2,
+    "ion_ionization": 3,
+    "beam_ionization": 4,
+    "detachment": 5,
+    "dissociative_recombination": 6,
+    "transfer": 7,
+}
+#: The counters of the random numbers of a marker (``mcc_event.cuh``).
+PROCESS, ANGLE, SECOND_ANGLE, NEUTRAL = range(4)
+FORCED = 2**40
 
 
-def _cos_chi(model: int, energy_ev: float, uniform: float) -> float:
-    """The cosine of the scattering angle of `plasmacoll.mcc.scattering_cosine`."""
-    if energy_ev < 0.0:
-        energy_ev = 0.0
-    if model == VAHEDI_SURENDRA:
-        if energy_ev < 1.0e-6:
-            return 1.0 - 2.0 * uniform
-        cosine = (2.0 + energy_ev - 2.0 * (1.0 + energy_ev) ** uniform) / energy_ev
-    elif model == OKHRIMOVSKYY:
-        scaled = 4.0 * energy_ev / HARTREE_EV
-        xi = scaled / (1.0 + scaled)
-        cosine = 1.0 - 2.0 * uniform * (1.0 - xi) / (1.0 + xi * (1.0 - 2.0 * uniform))
-    else:
-        return 1.0 - 2.0 * uniform
-    if cosine < -1.0:
-        cosine = -1.0
-    if cosine > 1.0:
-        cosine = 1.0
-    return cosine
-
-
-def _direction(
-    model: int,
-    energy_ev: float,
-    u1: float,
-    u2: float,
-    gx: float,
-    gy: float,
-    gz: float,
-) -> tuple[float, float, float]:
-    """A unit vector at the model's angle about ``(gx, gy, gz)`` (isotropic: any)."""
-    cos_chi = _cos_chi(model, energy_ev, u1)
-    sin_chi = sqrt(max(1.0 - cos_chi * cos_chi, 0.0))
-    phi = 2.0 * pi * u2
-    if model == ISOTROPIC:
-        return sin_chi * cos(phi), sin_chi * sin(phi), cos_chi
-    # first = axis x g / |axis x g|, axis the coordinate axis least aligned with g
-    if abs(gx) > 0.9:
-        ax = 0.0
-        ay = 1.0
-    else:
-        ax = 1.0
-        ay = 0.0
-    fx = ay * gz
-    fy = -ax * gz
-    fz = ax * gy - ay * gx
-    norm = sqrt(fx * fx + fy * fy + fz * fz)
-    fx = fx / norm
-    fy = fy / norm
-    fz = fz / norm
-    sx = gy * fz - gz * fy
-    sy = gz * fx - gx * fz
-    sz = gx * fy - gy * fx
-    a = sin_chi * cos(phi)
-    b = sin_chi * sin(phi)
-    return (
-        cos_chi * gx + a * fx + b * sx,
-        cos_chi * gy + a * fy + b * sy,
-        cos_chi * gz + a * fz + b * sz,
+def _event(
+    kind: str,
+    scattering: str,
+    sharing: str,
+    lookup_mass: float,
+    loss: float,
+    width: float,
+    neutral_mass: float,
+    first_mass: float,
+    second_mass: float,
+    mass: float,
+    v: np.ndarray,
+    w: np.ndarray,
+    share: np.ndarray,
+    uniforms: Sequence[Sequence[np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the velocities ``(3, N)`` of the markers and of the two products."""
+    total_mass = mass + neutral_mass
+    reduced_mass = mass * neutral_mass / total_mass
+    relative = v - w
+    squared = np.sum(relative**2, axis=0)
+    g = np.sqrt(squared)
+    center = (mass * v + neutral_mass * w) / total_mass
+    axis = np.where(
+        g > 0.0, relative / np.where(g > 0.0, g, 1.0), [[0.0], [0.0], [1.0]]
     )
+    angle, second_angle = uniforms
+    incident, first, second = v, v, w
 
+    def isotropic() -> np.ndarray:
+        return directions("isotropic", g, angle, axis)
 
-def _draws(
-    seed: int, stratum: float, candidates: "int64[:]", num_backgrounds: int
-) -> "tuple[np.ndarray, np.ndarray]":
-    """The normals ``(3 B, C)`` of the neutrals and the uniforms ``(6, C)`` of the candidates."""
-    normals = np.empty((3 * num_backgrounds, candidates.shape[0]))
-    uniforms = np.empty((6, candidates.shape[0]))
-    uniforms[0], uniforms[5] = xp.rng.philox_uniform2(seed, candidates, 0)
-    uniforms[1], uniforms[2] = xp.rng.philox_uniform2(seed, candidates, 1)
-    uniforms[3], uniforms[4] = xp.rng.philox_uniform2(seed, candidates, 2)
-    if stratum >= 0.0:
-        uniforms[0] = (stratum + GOLDEN_STEP * np.arange(candidates.shape[0])) % 1.0
-    for n in range(3 * num_backgrounds):
-        normals[n] = xp.rng.philox_normal2(seed, candidates, 3 + n // 2)[n % 2]
-    return normals, uniforms
+    if kind == "scatter":
+        energy = 0.5 * lookup_mass * squared / ELEMENTARY_CHARGE
+        speed = np.sqrt(np.maximum(squared - 2.0 * loss / reduced_mass, 0.0))
+        along = directions(scattering, energy, angle, axis)
+        incident = center + neutral_mass / total_mass * speed * along
+    elif kind == "backscatter":
+        incident = center - neutral_mass / total_mass * relative
+    elif kind == "ionization":
+        residual = np.maximum(0.5 * mass * squared - loss, 0.0)
+        part = secondary_fraction(sharing, width, residual, share)
+        primary, secondary = (1.0 - part) * residual, part * residual
+        incident = w + np.sqrt(2.0 * primary / mass) * directions(
+            scattering, primary / ELEMENTARY_CHARGE, angle, axis
+        )
+        first = w + np.sqrt(2.0 * secondary / first_mass) * directions(
+            scattering, secondary / ELEMENTARY_CHARGE, second_angle, axis
+        )
+    elif kind == "ion_ionization":
+        residual = np.maximum(0.5 * reduced_mass * squared - loss, 0.0)
+        secondary = residual * secondary_fraction(sharing, width, residual, share)
+        apart = np.sqrt(2.0 * (residual - secondary) / reduced_mass) * axis
+        incident = center + neutral_mass / total_mass * apart
+        second = center - mass / total_mass * apart
+        first = center + np.sqrt(2.0 * secondary / first_mass) * isotropic()
+    elif kind == "beam_ionization":
+        if first_mass > 0.0:
+            most = 2.0 * first_mass * squared
+            energy = width * np.tan(share * np.arctan(most / width))
+            first = w + np.sqrt(2.0 * energy / first_mass) * isotropic()
+    elif kind == "detachment":
+        residual = np.maximum(0.5 * reduced_mass * squared - loss, 0.0)
+        first = center + np.sqrt(2.0 * residual / first_mass) * isotropic()
+    elif kind == "dissociative_recombination":
+        whole = first_mass + second_mass
+        middle = (mass * v + neutral_mass * w) / whole
+        energy = (
+            0.5 * mass * np.sum(v**2, axis=0)
+            + 0.5 * neutral_mass * np.sum(w**2, axis=0)
+            - loss
+            - 0.5 * whole * np.sum(middle**2, axis=0)
+        )
+        energy = np.maximum(energy, 0.0)
+        apart = np.sqrt(2.0 * energy * whole / (first_mass * second_mass)) * isotropic()
+        first = middle + second_mass / whole * apart
+        second = middle - first_mass / whole * apart
+    return incident, first, second
 
 
 def mcc_collide(
     vx_all: "S[:]",
     vy_all: "S[:]",
     vz_all: "S[:]",
+    stride: int,
     weights: "float[:]",
     candidates: "int64[:]",
     seed: int,
@@ -169,21 +146,26 @@ def mcc_collide(
     kind: "int64[:]",
     scattering: "int64[:]",
     background: "int64[:]",
+    third_body: "int64[:]",
     density: "float[:]",
+    boost: "float[:]",
+    recorded: "int64[:]",
+    removes: "int64[:]",
     lookup_mass: "float[:]",
     loss: "float[:]",
     threshold: "float[:]",
     sharing: "int64[:]",
     sharing_width: "float[:]",
+    product_mass: "float[:,:]",
     table_start: "int64[:]",
     table_length: "int64[:]",
     table_energy: "float[:]",
-    table_sigma: "float[:]",
+    table_sigmas: "float[:]",
     counts: "int64[:]",
     weight_sums: "float[:]",
-    product_parent: "int64[:]",
-    product_electron: "float[:,:]",
-    product_ion: "float[:,:]",
+    event_marker: "int64[:]",
+    event_process: "int64[:]",
+    event_velocity: "float[:,:]",
     energy_change: "float[:]",
 ) -> None:
     """Collide the ``candidates`` of one species with a real or the null process.
@@ -193,182 +175,120 @@ def mcc_collide(
     ``1 - exp(-nu dt)``: so a marker collides with this probability in a step, whatever
     the bound. The process is drawn in proportion to its frequency.
 
-    ``vx_all``, ``vy_all``, ``vz_all`` are the velocity components of all ``N``
-    markers, updated in place; ``seed`` is that of the
-    random numbers, new for every call: marker ``i`` uses the stream ``i`` of the
-    counter-based generator (`cunumpy.rng.philox_uniform2`), with the counters 0 (the
-    process and the energy sharing), 1 and 2 (the scattering directions), and from 3
-    (the velocities of the neutrals, normal number ``3 b + axis`` for background ``b``,
-    two per counter). With ``stratum``
-    in ``[0, 1)`` the process number of candidate ``c`` is ``frac(stratum + c phi)``
-    instead, ``phi`` the golden ratio's fractional part; -1 for independent ones.
-    ``density_factor`` ``(B, C)``
-    the factor of each background's density where the candidate is, or ``(B, 0)`` when
-    every background is uniform, and ``thermal_factor`` likewise that of its thermal
-    speed. ``B`` is the number of backgrounds, ``C`` that of the candidates. Per process: its ``kind``
-    (``SCATTER``, ``BACKSCATTER``, ``IONIZATION``), ``scattering`` model, background,
-    density (1/m^3), the mass of its lookup energy, its energy ``loss`` (J), threshold
-    (eV), energy ``sharing`` and its width (J), and its table in ``table_energy`` and
-    ``table_sigma``. ``counts`` gets the collisions per process and, at the end, the
-    null collisions, the bound violations and the number of products, ``weight_sums`` the summed ``weights`` of
-    the markers that collided per process (the physical events); an ionization writes its parent, the new
-    electron's and the ion's velocity to the ``product_*`` arrays. ``energy_change[0]``
-    gets the change of the incident markers' kinetic energy (J, with their weights).
+    ``vx_all``, ``vy_all``, ``vz_all`` are the velocity components of the markers, updated in
+    place: those of marker ``i`` are the elements ``i * stride`` (1 for component rows, 3 for
+    markers stored as ``(N, 3)``, whose three arrays overlap). ``seed`` is that of the random
+    numbers, new for every call: marker ``i`` uses the stream ``i`` of the counter-based
+    generator (`cunumpy.rng.philox_uniform2`), with the counters 0 (the process and the energy
+    sharing), 1 and 2 (the directions), from 3 (the velocities of the neutrals, normal number
+    ``3 b + axis`` for background ``b``, two per counter) and ``2^40`` (forced events).
+    With ``stratum`` in ``[0, 1)`` the process number of candidate ``c`` is
+    ``frac(stratum + c phi)`` instead, ``phi`` the golden ratio's fractional part; -1 for
+    independent ones.
+
+    ``density_factor`` ``(B, C)`` is the factor of each background's density where the candidate
+    is, or ``(B, 0)`` when every background is uniform, and ``thermal_factor`` likewise that of
+    its thermal speed. ``B`` is the number of backgrounds, ``C`` that of the candidates.
+
+    Per process: its ``kind`` (`KINDS`), ``scattering`` model, ``background``, ``third_body``
+    (the background whose density factor enters too, or -1), ``density`` (that of the frequency:
+    with those of the third body and the boost), ``boost``, whether its events are ``recorded``
+    and whether it ``removes`` the marker, the mass of its lookup energy, its energy ``loss``
+    (J, negative if gained), ``threshold`` (eV), energy ``sharing`` and its width (J), the
+    masses ``product_mass`` ``(P, 2)`` of the products (0 for none), and its table in
+    ``table_energy`` and ``table_sigmas``.
+
+    ``counts`` gets the collisions per process, the null collisions, the bound violations, the
+    number of recorded events and the forced events per process; ``weight_sums`` the summed
+    ``weights`` of the markers that collided per process (the physical events). A recorded event
+    writes its marker, its process (plus the number of processes if it is forced) and nine
+    velocity components: that of the neutral, then of the electron (ionizations, detachment) or
+    the first fragment (dissociative recombination), else the marker's before the collision,
+    then of the ion (ionization by another species) or the second fragment.
+    ``energy_change[0]`` gets the change of the markers' kinetic energy (J, with their weights),
+    a removed one having none.
     """
-    num_candidates = candidates.shape[0]
     num_processes = kind.shape[0]
-    num_products = 0
-    candidate = -expm1(-nu_max * dt)
-    frequency = np.zeros(num_processes)
-    normals, uniforms = _draws(seed, stratum, candidates, background_mass.shape[0])
-    if thermal_factor.shape[1] > 0:
-        normals *= np.repeat(thermal_factor, 3, axis=0)
-    for c in range(num_candidates):
-        i = candidates[c]
-        vx = float(vx_all[i])
-        vy = float(vy_all[i])
-        vz = float(vz_all[i])
-        total = 0.0
-        for p in range(num_processes):
-            b = background[p]
-            wx = background_drift[b, 0] + background_thermal[b] * normals[3 * b, c]
-            wy = background_drift[b, 1] + background_thermal[b] * normals[3 * b + 1, c]
-            wz = background_drift[b, 2] + background_thermal[b] * normals[3 * b + 2, c]
-            gx = vx - wx
-            gy = vy - wy
-            gz = vz - wz
-            g = sqrt(gx * gx + gy * gy + gz * gz)
-            sigma = _sigma(
-                0.5 * lookup_mass[p] * g * g / ELEMENTARY_CHARGE,
-                table_energy,
-                table_sigma,
-                table_start[p],
-                table_length[p],
-                threshold[p],
-            )
-            local = density[p]
-            if density_factor.shape[1] > 0:
-                local = local * density_factor[b, c]
-            frequency[p] = local * sigma * g
-            total = total + frequency[p]
-        if total > nu_max * (1.0 + 1.0e-9):
-            counts[num_processes + 1] += 1
-        collision = -expm1(-total * dt)
-        reach = uniforms[0, c] * candidate
-        chosen = -1
-        if reach < collision:
-            # a total above the bound: every candidate collides
-            selection = reach / min(collision, candidate) * total
-            cumulative = 0.0
-            for p in range(num_processes):
-                cumulative = cumulative + frequency[p]
-                if selection < cumulative:
-                    chosen = p
-                    break
-        if chosen < 0:
-            counts[num_processes] += 1
+    rows = (vx_all, vy_all, vz_all)
+    v = np.stack([row[candidates * stride] for row in rows]).astype(float)
+    process, share = xp.rng.philox_uniform2(seed, candidates, PROCESS)
+    if stratum >= 0.0:
+        process = (stratum + GOLDEN_STEP * np.arange(candidates.shape[0])) % 1.0
+    partner = np.empty((background_mass.shape[0], 3, candidates.shape[0]))
+    for n in range(3 * background_mass.shape[0]):
+        normal = xp.rng.philox_normal2(seed, candidates, NEUTRAL + n // 2)[n % 2]
+        thermal = background_thermal[n // 3]
+        if thermal_factor.shape[1] > 0:
+            thermal = thermal * thermal_factor[n // 3]
+        partner[n // 3, n % 3] = background_drift[n // 3, n % 3] + thermal * normal
+    frequency = np.zeros((num_processes, candidates.shape[0]))
+    for p in range(num_processes):
+        speed = np.sqrt(np.sum((v - partner[background[p]]) ** 2, axis=0))
+        energy = 0.5 * lookup_mass[p] * speed**2 / ELEMENTARY_CHARGE
+        table = slice(table_start[p], table_start[p] + table_length[p])
+        sigma = np.interp(energy, table_energy[table], table_sigmas[table])
+        local = density[p]
+        if density_factor.shape[1] > 0:
+            local = local * density_factor[background[p]]
+            if third_body[p] >= 0:
+                local = local * density_factor[third_body[p]]
+        frequency[p] = np.where(energy < threshold[p], 0.0, local * sigma * speed)
+    cumulative = np.cumsum(frequency, axis=0)
+    total = cumulative[-1]
+    counts[num_processes + 1] += np.count_nonzero(total > nu_max * (1.0 + 1.0e-9))
+    candidate = -np.expm1(-nu_max * dt)
+    collision = -np.expm1(-total * dt)
+    reach = process * candidate
+    real = reach < collision
+    # a total above the bound: every candidate collides
+    limit = np.where(real, np.minimum(collision, candidate), 1.0)
+    below = real & (reach / limit * total < cumulative)
+    chosen = np.where(np.any(below, axis=0), np.argmax(below, axis=0), -1)
+    counts[num_processes] += np.count_nonzero(chosen < 0)
+    records = []
+    for p in range(num_processes):
+        c = np.flatnonzero(chosen == p)
+        if c.size == 0:
             continue
-        counts[chosen] += 1
-        weight_sums[chosen] += weights[i]
-        p = chosen
-        b = background[p]
-        wx = background_drift[b, 0] + background_thermal[b] * normals[3 * b, c]
-        wy = background_drift[b, 1] + background_thermal[b] * normals[3 * b + 1, c]
-        wz = background_drift[b, 2] + background_thermal[b] * normals[3 * b + 2, c]
-        gx = vx - wx
-        gy = vy - wy
-        gz = vz - wz
-        g = sqrt(gx * gx + gy * gy + gz * gz)
-        neutral_mass = background_mass[background[p]]
-        total_mass = mass + neutral_mass
-        reduced_mass = mass * neutral_mass / total_mass
-        cx = (mass * vx + neutral_mass * wx) / total_mass
-        cy = (mass * vy + neutral_mass * wy) / total_mass
-        cz = (mass * vz + neutral_mass * wz) / total_mass
-        if g > 0.0:
-            ux = gx / g
-            uy = gy / g
-            uz = gz / g
-        else:
-            ux = 0.0
-            uy = 0.0
-            uz = 1.0
-        if kind[p] == SCATTER:
-            lookup_energy = 0.5 * lookup_mass[p] * g * g / ELEMENTARY_CHARGE
-            speed_squared = g * g - 2.0 * loss[p] / reduced_mass
-            new_speed = sqrt(max(speed_squared, 0.0))
-            dx, dy, dz = _direction(
-                scattering[p],
-                lookup_energy,
-                uniforms[1, c],
-                uniforms[2, c],
-                ux,
-                uy,
-                uz,
-            )
-            factor = neutral_mass / total_mass * new_speed
-            nx = cx + factor * dx
-            ny = cy + factor * dy
-            nz = cz + factor * dz
-        elif kind[p] == BACKSCATTER:
-            factor = neutral_mass / total_mass
-            nx = cx - factor * gx
-            ny = cy - factor * gy
-            nz = cz - factor * gz
-        else:
-            energy = 0.5 * mass * g * g
-            residual = max(energy - loss[p], 0.0)
-            if sharing[p] == EQUAL:
-                fraction = 0.5
-            elif sharing[p] == UNIFORM:
-                fraction = uniforms[5, c]
-            elif residual > 0.0:
-                width = sharing_width[p]
-                fraction = (
-                    width * tan(uniforms[5, c] * atan(residual / (2.0 * width)))
-                ) / residual
-            else:
-                fraction = 0.0
-            primary_energy = (1.0 - fraction) * residual
-            secondary_energy = fraction * residual
-            primary_speed = sqrt(2.0 * primary_energy / mass)
-            secondary_speed = sqrt(2.0 * secondary_energy / mass)
-            dx, dy, dz = _direction(
-                scattering[p],
-                primary_energy / ELEMENTARY_CHARGE,
-                uniforms[1, c],
-                uniforms[2, c],
-                ux,
-                uy,
-                uz,
-            )
-            nx = wx + primary_speed * dx
-            ny = wy + primary_speed * dy
-            nz = wz + primary_speed * dz
-            dx, dy, dz = _direction(
-                scattering[p],
-                secondary_energy / ELEMENTARY_CHARGE,
-                uniforms[3, c],
-                uniforms[4, c],
-                ux,
-                uy,
-                uz,
-            )
-            product_parent[num_products] = i
-            product_electron[0, num_products] = wx + secondary_speed * dx
-            product_electron[1, num_products] = wy + secondary_speed * dy
-            product_electron[2, num_products] = wz + secondary_speed * dz
-            product_ion[0, num_products] = wx
-            product_ion[1, num_products] = wy
-            product_ion[2, num_products] = wz
-            num_products += 1
-        energy_change[0] += (
-            0.5
-            * mass
-            * weights[i]
-            * (nx * nx + ny * ny + nz * nz - vx * vx - vy * vy - vz * vz)
+        i, before, w = candidates[c], v[:, c], partner[background[p]][:, c]
+        after, first, second = _event(
+            list(KINDS)[kind[p]],
+            list(SCATTERING)[scattering[p]],
+            list(SHARING)[sharing[p]],
+            lookup_mass[p],
+            loss[p],
+            sharing_width[p],
+            background_mass[background[p]],
+            *product_mass[p],
+            mass,
+            before,
+            w,
+            share[c],
+            [xp.rng.philox_uniform2(seed, i, n) for n in (ANGLE, SECOND_ANGLE)],
         )
-        vx_all[i] = nx
-        vy_all[i] = ny
-        vz_all[i] = nz
-    counts[num_processes + 2] += num_products
+        # a forced event only makes products: the marker stays as it is
+        forced = np.zeros(c.size, dtype=bool)
+        if boost[p] > 1.0:
+            forced = xp.rng.philox_uniform2(seed, i, FORCED)[0] * boost[p] >= 1.0
+        if recorded[p]:
+            code = np.where(forced, p + num_processes, p)
+            records.append((c, i, code, np.concatenate([w, first, second])))
+        counts[num_processes + 3 + p] += np.count_nonzero(forced)
+        counts[p] += np.count_nonzero(~forced)
+        i, before, after = i[~forced], before[:, ~forced], after[:, ~forced]
+        weight_sums[p] += np.sum(weights[i])
+        gained = 0.0 if removes[p] else np.sum(after**2, axis=0)
+        gained = gained - np.sum(before**2, axis=0)
+        energy_change[0] += 0.5 * mass * np.sum(weights[i] * gained)
+        if not removes[p]:
+            for row, new in zip(rows, after, strict=True):
+                row[i * stride] = new
+    if records:
+        c, i, code, velocity = (
+            np.concatenate(part, axis=-1) for part in zip(*records, strict=True)
+        )
+        order = np.argsort(c)
+        event_marker[: c.size] = i[order]
+        event_process[: c.size] = code[order]
+        event_velocity[:, : c.size] = velocity[:, order]
+        counts[num_processes + 2] += c.size

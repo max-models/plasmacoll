@@ -2,8 +2,8 @@
 
 C++, NumPy and CUDA versions; without a C++ compiler the NumPy one runs. The CUDA version
 takes one more argument at the end (``alive``, one byte per marker or an empty array for
-all), see ``mcc_collide_cuda.cu``. `plasmacoll.mcc` calls it for the common case, see
-`plasmacoll.mcc.MonteCarloCollisions.kernel_plan`.
+all), see ``mcc_collide_cuda.cu``. `plasmacoll.mcc` calls it unless
+`plasmacoll.mcc.MonteCarloCollisions.kernel_plan` is None.
 """
 
 from plasmacoll.kernels import KERNEL_PACKAGE, RANDOM_HEADERS

@@ -134,7 +134,7 @@ def test_weights_sum_the_collided_markers(use_kernel: bool, boost: float) -> Non
     if use_kernel and boost == 1.0:
         assert mcc.kernel_plan("e") is not None  # the fused path
     if boost != 1.0:
-        assert mcc.kernel_plan("e") is None  # a boosted species: the per-process path
+        assert mcc.kernel_plan("e") is not None
     start, weights, result = _collide(mcc, equal=False)
     diagnostics = result.diagnostics
     for name, rows in _collided(start, result).items():
