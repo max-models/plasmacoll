@@ -25,6 +25,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
+- `react` runs in compiled kernels (`cell_extremes`, `react_collide`), 11 to 20 times faster:
+  4 instead of 70 ms for 2 x 300 000 markers and 6 900 events on four threads. CuPy markers stay on
+  the GPU. Seeded runs change, and the new markers come cell by cell.
+- The Okhrimovskyy scattering uses the same Hartree energy (27.211386245988 eV) in the array
+  operations as in the kernels.
 - The Coulomb, DSMC and Monte Carlo kernels draw their random numbers themselves (Philox, from
   one seed per call), and only those they use. On four threads a step of 300 000 markers is 2.6
   times faster for Coulomb collisions and 1.9 times for DSMC. Seeded runs change. The kernels take

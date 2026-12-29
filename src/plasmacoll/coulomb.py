@@ -73,7 +73,7 @@ from plasmacoll.constants import (
 from plasmacoll.kernels.cell_sums import kernel as _cell_sums_kernel
 from plasmacoll.kernels.coulomb_collide_inter import kernel as _inter_kernel
 from plasmacoll.kernels.coulomb_collide_intra import kernel as _intra_kernel
-from plasmacoll.mcc import draw_seed, make_rng
+from plasmacoll.mcc import _fake_cupy, draw_seed, make_rng
 
 __all__ = [
     "METHODS",
@@ -274,6 +274,19 @@ def _whole_rows(array: Array) -> Array:
 
 def _run(kernel: Any, outputs: list[Array], *args: Any) -> None:
     """Call a kernel on ``args``, copying back the ``outputs`` it got as copies."""
+    if _fake_cupy() and not isinstance(outputs[0], np.ndarray):
+        # cunumpy's test double of CuPy runs no CUDA kernels: the host version
+        on_host = [xp.to_numpy(arg) if hasattr(arg, "shape") else arg for arg in args]
+        written = [any(arg is out for out in outputs) for arg in args]
+        _run(
+            kernel,
+            [x for x, out in zip(on_host, written, strict=True) if out],
+            *on_host,
+        )
+        for original, used, out in zip(args, on_host, written, strict=True):
+            if out:
+                original[...] = xp.asarray(used)
+        return
     convert = partial(xp.kernels.as_kernel_array, like=outputs[0], strided=True)
     converted = [_whole_rows(arg) if hasattr(arg, "shape") else arg for arg in args]
     given = [convert(arg) if hasattr(arg, "shape") else arg for arg in converted]

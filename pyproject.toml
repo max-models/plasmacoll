@@ -83,8 +83,10 @@ per-file-ignores."**/tests/**" = [ "D" ]
 per-file-ignores."*.ipynb" = [ "D" ]
 # the kernels: type annotations that Pyccel or cunumpy reads, plain helper functions
 per-file-ignores."src/plasmacoll/kernels/*/*_pyccel.py" = [ "D", "F722", "F821", "UP" ]
+per-file-ignores."src/plasmacoll/kernels/cell_extremes/cell_extremes_numpy.py" = [ "D", "F722", "F821", "UP" ]
 per-file-ignores."src/plasmacoll/kernels/cell_sums/cell_sums_numpy.py" = [ "D", "F722", "F821", "UP" ]
 per-file-ignores."src/plasmacoll/kernels/mcc_collide/mcc_collide_numpy.py" = [ "D", "F722", "F821", "UP" ]
+per-file-ignores."src/plasmacoll/kernels/react_collide/react_collide_numpy.py" = [ "D", "F722", "F821", "UP" ]
 
 [tool.pyright]
 include = [ "src" ]
@@ -93,8 +95,10 @@ venv = ".venv"
 exclude = [
   "**/tests",
   "src/plasmacoll/kernels/*/*_pyccel.py",
+  "src/plasmacoll/kernels/cell_extremes/cell_extremes_numpy.py",
   "src/plasmacoll/kernels/cell_sums/cell_sums_numpy.py",
   "src/plasmacoll/kernels/mcc_collide/mcc_collide_numpy.py",
+  "src/plasmacoll/kernels/react_collide/react_collide_numpy.py",
 ]
 pythonVersion = "3.10"
 typeCheckingMode = "standard"
@@ -128,8 +132,10 @@ include = [ "src" ]
 # the kernels' array annotations, e.g. float[:]
 exclude = [
   "src/plasmacoll/kernels/*/*_pyccel.py",
+  "src/plasmacoll/kernels/cell_extremes/cell_extremes_numpy.py",
   "src/plasmacoll/kernels/cell_sums/cell_sums_numpy.py",
   "src/plasmacoll/kernels/mcc_collide/mcc_collide_numpy.py",
+  "src/plasmacoll/kernels/react_collide/react_collide_numpy.py",
 ]
 
 [tool.ty.analysis]

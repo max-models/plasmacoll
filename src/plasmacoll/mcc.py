@@ -130,7 +130,7 @@ __all__ = [
 SAMPLING = ("random", "stratified")
 
 #: Hartree energy in eV, the energy unit of the Okhrimovskyy scattering formula.
-_HARTREE_EV = 27.211386
+_HARTREE_EV = 27.211386245988
 
 
 class NewMarkers(NamedTuple):
