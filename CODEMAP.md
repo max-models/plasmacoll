@@ -61,14 +61,16 @@ src/plasmacoll/
     coulomb_collide_inter/ Coulomb pairs between species:  _cpp.cpp, _pyccel.py, _numpy.py, _cuda.cu
     coulomb_pair.cuh       pair scattering shared by the two Coulomb CUDA kernels
     cell_sums/             weight and velocity moments per cell: _cpp.cpp, _numpy.py (no CUDA)
-    landau_step/           the implicit Landau step of a cell: _cpp.cpp, _numpy.py (no CUDA)
     collision_math.cuh     cross sections, scattering angles, energy sharing (C++ and CUDA)
     mcc_event.cuh          the kinematics of one Monte Carlo collision (C++ and CUDA)
+    landau_step/           the implicit Landau step, cell by cell: _cpp.cpp, _numpy.py (no CUDA)
+    landau_{density,score,drift}/       Landau sums per marker: _cpp, _pyccel, _numpy, _cuda
+    landau_{density,score,drift}_pairs/ the same, each pair once: _cpp, _pyccel, _numpy
     react_cell.cuh         the reactions of one cell (C++ and CUDA, `react_collide`)
     draws.cuh              random numbers of the pair kernels (Philox of cunumpy, C++ and CUDA);
                            philox_pyccel.py is the Pyccel one
     *.hpp                  shared by the C++ kernels: marker_rows (rows of a (3, N) array),
-                           scatter_pair, coulomb_pair, dsmc_pair, fast_math (options of
+                           scatter_pair, coulomb_pair, dsmc_pair, landau_cell (pair sums), fast_math (options of
                            the Landau sums), vector_math (inline exp, log, inverse root, sine),
                            draw_blocks (random numbers of 8 markers at once)
     dsmc_count/            NTC candidates and sigma-g bound per cell: _cpp, _pyccel, _numpy, _cuda

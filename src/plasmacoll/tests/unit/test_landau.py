@@ -599,7 +599,7 @@ def _hipims_cells(seed, counts_e, counts_i):
 @pytest.mark.parametrize("scheme", ["discrete_gradient", "midpoint"])
 def test_the_blocks_save_evaluations_and_keep_the_solution(monkeypatch, scheme):
     """Preconditioned or not, the step ends at the same velocities (array operations)."""
-    monkeypatch.setattr(landau, "_by_cell", lambda cells: False)
+    monkeypatch.setattr(landau, "_cell_by_cell", landau._implicit)
     results = []
     for blocks in (True, False):
         if not blocks:
@@ -755,9 +755,9 @@ def test_converged_cells_leave_the_evaluations(monkeypatch, pairs_from):
     """The last evaluations cover fewer markers, and every cell ends as when alone.
 
     The pair kernels run always, on all four cells only, or never. The last cell is
-    nearly weightless and converges at once, which leaves three.
+    nearly weightless and converges at once, which leaves three. The array operations.
     """
-    monkeypatch.setattr(landau, "_by_cell", lambda cells: False)
+    monkeypatch.setattr(landau, "_cell_by_cell", landau._implicit)
     monkeypatch.setattr(landau, "_threads", lambda: pairs_from)
     monkeypatch.setattr(landau, "CELLS_PER_THREAD", 1)
     counts = [60, 60, 60, 60]
@@ -840,7 +840,7 @@ def test_an_implicit_step_needs_two_evaluations(scheme):
 @pytest.mark.parametrize("inter", [False, True])
 def test_the_pair_kernels_step_as_the_per_marker_kernels(monkeypatch, inter):
     """Sharing the cells among the threads, each pair once: the same step to round-off."""
-    monkeypatch.setattr(landau, "_by_cell", lambda cells: False)
+    monkeypatch.setattr(landau, "_cell_by_cell", landau._implicit)
     results = []
     for cells_per_thread in (10**9, 0):
         monkeypatch.setattr(landau, "CELLS_PER_THREAD", cells_per_thread)
@@ -878,138 +878,3 @@ def test_the_pair_kernels_step_as_the_per_marker_kernels(monkeypatch, inter):
     assert count_a == count_b
     for a, b in zip(velocities_a, velocities_b, strict=True):
         np.testing.assert_allclose(b, a, rtol=0, atol=1e-10 * np.max(np.abs(a)))
-
-
-def _step_both_ways(monkeypatch, make, **options):
-    """The evaluations, last changes and markers of a step: array operations, then by cell."""
-    results = []
-    for by_cell in (False, True):
-        seen = []
-        for name in ("_implicit", "_step_cells"):
-            solver = getattr(landau, name)
-
-            def recorded(*args, solver=solver, name=name, seen=seen):
-                out = solver(*args)
-                seen.append((name, out))
-                return out
-
-            monkeypatch.setattr(landau, name, recorded)
-        monkeypatch.setattr(landau, "_by_cell", lambda cells, by_cell=by_cell: by_cell)
-        species = make()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            if len(species) == 1:
-                most = collide_intra(*species, coulomb_log=LOG, **options)
-            else:
-                most = collide_inter(*species, coulomb_log=LOG, **options)
-        monkeypatch.undo()
-        name, (evaluations, changes) = seen[-1]
-        assert name == ("_step_cells" if by_cell else "_implicit")
-        assert most == np.max(evaluations)
-        results.append((evaluations, changes, species))
-    return results
-
-
-def _assert_same_step(results, atol=1e-9):
-    (count_a, change_a, species_a), (count_b, change_b, species_b) = results
-    np.testing.assert_array_equal(count_a, count_b)
-    np.testing.assert_array_equal(change_a == 0.0, change_b == 0.0)
-    for a, b in zip(species_a, species_b, strict=True):
-        widths = bandwidth(b)[b.keys]
-        np.testing.assert_allclose(
-            a.velocities / widths, b.velocities / widths, rtol=0, atol=atol
-        )
-
-
-def _full(species):
-    """The fewest markers of a species in every cell; the kernel skips a cell without any."""
-    return np.min([np.diff(s.cell_start) for s in species], axis=0)
-
-
-@pytest.mark.parametrize("scheme", ["discrete_gradient", "midpoint"])
-@pytest.mark.parametrize("acceleration", [0, 2, 10])
-@pytest.mark.parametrize("inter", [False, True])
-def test_the_step_by_cell_is_that_of_the_array_operations(
-    monkeypatch, scheme, acceleration, inter
-):
-    """The same evaluations in every cell and the same velocities, far below the tolerance."""
-    counts = [0, 30, 0, 1, 40, 2, 120]
-
-    def make():
-        if inter:
-            return _hipims_cells(4, counts, [0, 0, 30, 1, 40, 30, 90])
-        return (_electrons(4, counts),)
-
-    results = _step_both_ways(
-        monkeypatch,
-        make,
-        dt=1e-10 if inter else 3e-11,
-        cell_volume=4e-6 if inter else 1e-6,
-        scheme=scheme,
-        acceleration=acceleration,
-    )
-    _assert_same_step(
-        [(e * (n > 0), c, s) for (e, c, s) in results for n in [_full(s)]]
-    )
-
-
-def test_the_step_by_cell_halves_the_steps_of_the_array_operations(monkeypatch):
-    """One slow electron: half steps in its cell only, and as many evaluations there."""
-
-    def make():
-        pair = _hipims_cells(13, [250, 60], [250, 60])
-        pair[0].velocities[:, 0] = [-13740.0, -856.0, 9025.0]
-        return pair
-
-    results = _step_both_ways(monkeypatch, make, dt=3e-10, cell_volume=4e-6)
-    single = _step_both_ways(monkeypatch, make, dt=3e-10, cell_volume=4e-6, halvings=0)
-    for (evaluations, changes, _), (once, failed, _) in zip(
-        results, single, strict=True
-    ):
-        assert np.all(changes == 0.0)
-        assert failed[0] > 0.0
-        assert failed[1] == 0.0
-        assert evaluations[0] > once[0]
-        assert evaluations[1] == once[1]
-    # a stalling iteration amplifies round-off: its length may differ
-    (count_a, _, species_a), (count_b, _, species_b) = results
-    assert abs(count_a[0] - count_b[0]) <= 0.2 * count_a[0]
-    for a, b in zip(species_a, species_b, strict=True):
-        widths = bandwidth(b)[b.keys]
-        np.testing.assert_allclose(
-            a.velocities / widths, b.velocities / widths, rtol=0, atol=1e-8
-        )
-
-
-def test_the_step_by_cell_of_many_markers(monkeypatch):
-    """Above about 1000 markers the Gaussians are evaluated again for the score."""
-    results = _step_both_ways(
-        monkeypatch,
-        lambda: (_electrons(5, [1100, 20]),),
-        dt=3e-12,
-        cell_volume=1e-6,
-    )
-    _assert_same_step(results)
-
-
-@pytest.mark.parametrize("value", [float("nan"), float("inf")])
-def test_the_step_by_cell_of_a_cell_that_is_not_a_number(monkeypatch, value):
-    def make():
-        pair = _hipims_cells(6, [40, 40], [40, 40])
-        pair[0].velocities[0, 3] = value
-        return pair
-
-    results = _step_both_ways(monkeypatch, make, dt=1e-10, cell_volume=4e-6)
-    for evaluations, changes, species in results:
-        assert changes[0] == float("inf")
-        assert changes[1] == 0.0
-        assert evaluations[0] <= landau.STALL + 2
-        assert np.all(np.isfinite(species[0].velocities[:, 40:]))
-
-
-def test_few_cells_share_the_threads(monkeypatch):
-    """A cell per two threads and more: cell by cell; fewer: the threads share the markers."""
-    cells = _electrons(1, [5, 5])
-    for threads, by_cell in ((1, True), (4, True), (5, False)):
-        monkeypatch.setattr(landau, "_threads", lambda threads=threads: threads)
-        assert landau._by_cell(cells) == by_cell

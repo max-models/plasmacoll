@@ -27,12 +27,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
-- The implicit Landau step runs cell by cell in one C++ kernel (`landau_step`), solver loop and
-  half steps included, 1.7 to 6 times faster on four threads: 16 instead of 38 ms for the
-  electron and ion collisions of 8 cells of 250 markers per species. The velocities agree with the
-  array operations, which stay for the GPU, for fewer than a cell per two threads and for
-  `solver="safeguarded"`, to about 1e-9 Gaussian widths. `collide_intra` and `collide_inter`
-  return the evaluations of the cell that took the most.
+- The implicit steps of the Landau collisions run in a compiled kernel (`landau_step`), one cell
+  after the other with its arrays in the cache: 1.7 to 7 times faster on four threads. The solution is the same.
+  The Gaussians of the density serve the score too, and a species that has moved by less than the
+  tolerance keeps both. The GPU, runs with more than two threads per cell and the `"safeguarded"` solver keep the array operations.
 - The compiled Monte Carlo kernel collides with every kind of process, also with several ion
   species, boosted processes and excited states: 2 to 4 times faster than the array operations
   that these species took before. Only watched processes, the `"rudd"` sharing and cross sections

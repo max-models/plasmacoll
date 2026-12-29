@@ -16,6 +16,10 @@ struct Rows {
     T* z;
     Rows(T* data, const int64_t* shape)
         : x(data), y(data + shape[1]), z(data + 2 * shape[1]) {}
+    Rows(T* x, T* y, T* z) : x(x), y(y), z(z) {}
+
+    // The rows from marker `first` on.
+    Rows from(int64_t first) const { return {x + first, y + first, z + first}; }
 };
 
 }  // namespace plasmacoll

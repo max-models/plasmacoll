@@ -1,80 +1,90 @@
-"""The implicit Landau step of every cell, half steps included.
+"""The implicit Landau step of every cell.
 
 The NumPy version of the ``landau_step`` kernel: the array operations of
-:mod:`plasmacoll.landau`, all cells at once. ``landau_step_cpp.cpp`` is the C++ version with
-the same arguments, one cell after the other.
+`plasmacoll.landau`, over all cells at once. ``landau_step_cpp.cpp`` is the C++ version with
+the same arguments, which solves one cell after the other.
 """
 
 # mypy: ignore-errors
 
+from typing import TypeVar
+
 import numpy as np
+
+#: The element type of the velocities, float32 or float64; the arithmetic is in float64.
+S = TypeVar("S", "float32", "float64")  # noqa: F821 -- kernel types
+#: The element type of the weights, likewise.
+W = TypeVar("W", "float32", "float64")  # noqa: F821 -- kernel types
 
 
 def landau_step(
     start_a: "int64[:]",
     start_b: "int64[:]",
-    velocities_a: "float[:,:]",
-    velocities_b: "float[:,:]",
-    weights_a: "float[:]",
-    weights_b: "float[:]",
-    masses: "float[:]",
+    velocities_a: "S[:,:]",
+    velocities_b: "S[:,:]",
+    weights_a: "W[:]",
+    weights_b: "W[:]",
     coef: "float[:]",
     widths: "float[:,:]",
-    self_weights: "float[:,:]",
-    numbers: "float[:]",
+    alphas: "float[:,:]",
+    constants: "float[:]",
     limits: "int64[:]",
-    changes: "float[:]",
-    evaluations: "int64[:]",
+    same: int,
+    discrete_gradient: int,
+    result: "float[:]",
 ) -> None:
-    """Move the velocities ``(3, N)`` of one or two species by one implicit step.
+    """Move the markers of two species, or of one with ``same``, by one implicit step.
 
-    Cell ``c`` holds markers ``start_a[c]`` to ``start_a[c + 1] - 1`` of species ``a`` and
-    likewise of ``b``. With one mass in ``masses`` the markers of ``a`` collide with each other
-    and the arrays of ``b`` are not read, with two ``a`` collides with ``b``. ``coef`` is
-    ``c_ab / V`` per cell; ``widths`` and ``self_weights`` are ``(species, cells)``.
+    ``start_a`` and ``start_b`` hold the first marker of every cell and the number of markers,
+    ``velocities_*`` the velocities ``(3, N)`` of the markers sorted by cell, changed in place.
+    Per cell: ``coef`` is ``c_ab / V``, ``widths`` ``(2, C)`` the Gaussian widths of the
+    species and ``alphas`` ``(2, C)`` their self weights. ``constants`` are the masses of the
+    two species, the time step, the softening (in Gaussian widths), the tolerance, the
+    round-off below which a change that stops falling has converged, and the smallest
+    determinant of a block that is inverted. ``limits`` are the most evaluations of a step,
+    the depth of the Anderson acceleration, how often a step is halved, and the iterations
+    without a smaller change after which it stalls. With ``same`` the arrays of ``b`` are
+    those of ``a``. ``discrete_gradient`` is 1 for that scheme, 0 for the midpoint one.
 
-    ``numbers`` holds ``dt``, the softening (in Gaussian widths), the tolerance,
-    ``ROUND_OFF`` and ``MIN_DETERMINANT`` of :mod:`plasmacoll.landau`; ``limits`` whether the
-    entropy gradient is Gonzalez's discrete one (1) or that at the midpoint (0), the most
-    evaluations of a step, the depth of Anderson's acceleration, the most halvings and
-    ``STALL``. Writes the last change of every cell in Gaussian widths (0 where the step
-    converged, infinite where its rates are not numbers) and its evaluations.
+    ``result`` gets the number of evaluations, the largest of all cells for every step and
+    half step, and the largest last change of a cell that did not converge (0: all did).
     """
-    # not at the top: plasmacoll.landau imports this kernel
+    from plasmacoll import landau
     from plasmacoll.coulomb import CellMarkers
-    from plasmacoll.landau import _implicit
 
-    num_cells = start_a.shape[0] - 1
+    if tuple(constants[5:7]) != (landau.ROUND_OFF, landau.MIN_DETERMINANT):
+        raise ValueError(
+            "the array operations take these limits from plasmacoll.landau"
+        )
+    count = 1 if same else 2
+    parts = zip(
+        (start_a, start_b)[:count],
+        (velocities_a, velocities_b)[:count],
+        (weights_a, weights_b)[:count],
+        constants[:count],
+        strict=True,
+    )
+    num_cells = coef.shape[0]
     species = [
         CellMarkers.from_sorted(
-            velocities[:, : start[-1]],  # the rows may be longer than the markers used
+            velocities[:, : start[-1]],
             weights[: start[-1]],
             np.repeat(np.arange(num_cells), np.diff(start)),
             num_cells,
-            mass,
+            float(mass),
             0.0,
         )
-        for start, velocities, weights, mass in zip(
-            (start_a, start_b),
-            (velocities_a, velocities_b),
-            (weights_a, weights_b),
-            masses,
-            strict=False,
-        )
+        for start, velocities, weights, mass in parts
     ]
-    dt, softening, tolerance = numbers[:3]
-    discrete_gradient, max_iterations, acceleration, halvings = limits[:4]
-    evaluations[...], changes[...] = _implicit(
+    result[0], result[1] = landau._implicit(
         species,
-        [(0, 0)] if len(species) == 1 else [(0, 1), (1, 0)],
+        [(0, 0)] if same else [(0, 1), (1, 0)],
         coef,
-        dt,
+        float(constants[2]),
         "discrete_gradient" if discrete_gradient else "midpoint",
-        list(widths),
-        list(self_weights),
-        softening,
-        tolerance,
-        int(max_iterations),
-        int(acceleration),
-        int(halvings),
+        list(widths[:count]),
+        list(alphas[:count]),
+        float(constants[3]),
+        float(constants[4]),
+        *(int(limit) for limit in limits[:3]),
     )
