@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import cunumpy as xp
 import numpy as np
 import pytest
 
@@ -254,7 +255,7 @@ def test_the_electron_mixing_has_the_prefactor_of_the_born_approximation() -> No
     # negative logarithm: zero, not negative
     assert fit(1.0e-5) == 0.0
     table = fit.cross_section()
-    assert np.min(np.asarray(table.sigma)) > 0.0 and table.threshold == 0.0
+    assert np.min(xp.to_numpy(table.sigma)) > 0.0 and table.threshold == 0.0
 
 
 @pytest.mark.parametrize(
@@ -273,7 +274,7 @@ def test_the_proton_mixing_rate_is_near_the_quantum_mechanical_one(
     mass = 0.5 * PROTON_MASS
     kt = kelvin * 1.380649e-23 / ELEMENTARY_CHARGE
     energy = np.geomspace(1.0e-5 * kt, 40.0 * kt, 4000)
-    sigma = np.asarray(proton_mixing_cross_section(mass)(energy))
+    sigma = xp.to_numpy(proton_mixing_cross_section(mass)(xp.asarray(energy)))
     integral = np.trapezoid(sigma * energy * np.exp(-energy / kt), energy) / kt**2
     speed = math.sqrt(8.0 * kt * ELEMENTARY_CHARGE / (math.pi * mass))
     assert 1.0e6 * speed * integral == pytest.approx(quantum, rel=0.10)
@@ -284,8 +285,9 @@ def test_the_proton_mixing_depends_on_the_speed_only() -> None:
     light = proton_mixing_cross_section(0.5 * PROTON_MASS, 1.0e3)
     heavy = proton_mixing_cross_section(PROTON_MASS, 2.0e3)
     energy = np.geomspace(1.0e-3, 5.0e2, 50)
-    assert np.asarray(heavy(2.0 * energy)) == pytest.approx(
-        np.asarray(light(energy)), rel=2.0e-2, abs=0.0
+    fast = xp.to_numpy(heavy(xp.asarray(2.0 * energy)))
+    assert fast == pytest.approx(
+        xp.to_numpy(light(xp.asarray(energy))), rel=2.0e-2, abs=0.0
     )
     with pytest.raises(ValueError, match="mass"):
         proton_mixing_cross_section(0.0)
