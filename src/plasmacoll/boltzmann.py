@@ -105,13 +105,14 @@ _TINY = 1.0e-300
     equations={
         "mobility": r"\mu N = -\frac{\gamma}{3}\int \frac{\varepsilon}{\tilde\sigma_m}\,\frac{dF_0}{d\varepsilon}\,d\varepsilon, \qquad DN = \frac{\gamma}{3}\int \frac{\varepsilon}{\tilde\sigma_m}\,F_0\,d\varepsilon",
         "mean_energy": r"\langle\varepsilon\rangle = \int \varepsilon^{3/2} F_0\,d\varepsilon, \qquad k_j = \gamma\int \varepsilon\,\sigma_j F_0\,d\varepsilon",
-        "townsend": r"\Big(\frac{\alpha}{N}\Big)^2 DN - \frac{\alpha}{N}\,\mu N\,\frac{E}{N} + \frac{\bar\nu}{N} = 0 \quad \text{(the smaller root)}, \qquad \frac{\bar\nu}{N} = \sum_\mathrm{iz} x_j k_j - \sum_\mathrm{att} x_j k_j",
+        "townsend": r"\Big(\frac{\alpha}{N}\Big)^2 DN - \frac{\alpha}{N}\,\mu N\,\frac{E}{N} + \frac{\bar\nu}{N} = 0 \quad \text{(the smaller root)}, \qquad \frac{\bar\nu}{N} = \sum_\mathrm{iz} q_j x_j k_j - \sum_\mathrm{att} x_j k_j",
         "derived": r"w = \mu N\,\frac{E}{N}, \qquad \epsilon_k = \frac{DN}{\mu N}, \qquad f(\varepsilon) = \varepsilon^{1/2} F_0",
         "power": r"\Big(\frac{E}{N}\Big)^2 \mu N + \sum_\mathrm{sup} x_{u,j}\,\Delta E_j\,k^\mathrm{sup}_j = \gamma\int \varepsilon^2\sigma_\varepsilon\Big(F_0 + kT\frac{dF_0}{d\varepsilon}\Big)d\varepsilon + \sum_j x_j\,\Delta E_j\,k_j + P_\mathrm{growth}",
         "discrete": r"\mu N = -\frac{\gamma}{3}\sum_{k} \frac{\varepsilon_{k+1/2}}{\tilde\sigma_m}(F_{k+1} - F_k), \quad DN = \frac{\gamma}{3}\sum_k \frac{\varepsilon_k}{\tilde\sigma_m(\varepsilon_k)} F_k h, \quad \langle\varepsilon\rangle = \sum_k F_k\,\tfrac25\Delta\big(\varepsilon^{5/2}\big)_k",
     },
     assumptions=(
         r"$k_j$ per molecule of the process's own gas, also for elastic processes; the discriminant of $\alpha/N$ clipped at zero",
+        r"$q_j$ the `electrons` an ionization releases: 1, or 2 for double ionization",
         r"the power gained in spatial growth is $\frac{E}{N}\big(\frac{E}{N}\mu N - \frac{\alpha}{N} DN\big)$; $P_\mathrm{growth}$ is the energy the attached electrons take plus $\frac{\bar\nu}{N}\langle\varepsilon\rangle$ (temporal) or minus the spatial source's energy moment",
         r"`power_balance` is (gained - lost) / gained, a measure of the discretisation error; NaN without a field and superelastic collisions",
     ),

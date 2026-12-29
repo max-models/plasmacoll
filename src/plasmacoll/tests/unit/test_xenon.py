@@ -357,7 +357,7 @@ def test_xenon_boltzmann_kernel_shares_like_the_monte_carlo(sharing: str, width)
 def test_xenon_boltzmann_equal_sharing_puts_three_electrons_in_one_cell() -> None:
     """Every node of an interval lands where a third of the energy left belongs."""
     process = ionization(2, "equal")
-    edges = np.linspace(0.0, 150.0, 151)
+    edges = np.linspace(0.0, 150.0, 98)  # cells that no threshold lines up with
     channel = _channel(process, 1.0, edges)
     assert channel.multiplicity == 3.0
     third = (channel.energy - process.loss) / 3.0
