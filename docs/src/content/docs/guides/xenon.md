@@ -45,6 +45,10 @@ of the ion comes from the label of each `IONIZATION` block:
   or left out with `3: None`;
 - a label without a readable charge is an error.
 
+A fluid model takes the electron source of each ionization as `process.electrons` times its rate
+coefficient; `net_ionization` of `solve_eedf` counts them that way already. With double ionization in
+the set, `MonteCarloCollisions` leaves its compiled kernel for the slower array operations.
+
 Check in the file's comments whether `Xe^+` is the partial cross section: if it is the total
 ionization, leave the `Xe^++` block out with `ions={1: "Xe+", 2: None}`.
 

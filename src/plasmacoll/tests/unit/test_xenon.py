@@ -26,7 +26,7 @@ from plasmacoll import (
     xenon_ion_cross_sections,
     xenon_ion_processes,
 )
-from plasmacoll.boltzmann import _sharing_kernel
+from plasmacoll.boltzmann import _cell_of, _channel, _sharing_kernel
 from plasmacoll.constants import ELECTRON_MASS, ELEMENTARY_CHARGE
 from plasmacoll.testing import fake_xenon_set, lxcat_block
 from plasmacoll.xenon import (
@@ -354,6 +354,16 @@ def test_xenon_boltzmann_kernel_shares_like_the_monte_carlo(sharing: str, width)
         assert np.sum(energies < energy) / num == pytest.approx(below, abs=0.012)
 
 
+def test_xenon_boltzmann_equal_sharing_puts_three_electrons_in_one_cell() -> None:
+    """Every node of an interval lands where a third of the energy left belongs."""
+    process = ionization(2, "equal")
+    edges = np.linspace(0.0, 150.0, 151)
+    channel = _channel(process, 1.0, edges)
+    assert channel.multiplicity == 3.0
+    third = (channel.energy - process.loss) / 3.0
+    np.testing.assert_array_equal(channel.target, _cell_of(edges, third))
+
+
 @pytest.mark.parametrize(("sharing", "width"), SHARING)
 @pytest.mark.parametrize("growth", ["temporal", "spatial"])
 def test_xenon_boltzmann_solution_counts_two_electrons_per_double_ionization(
@@ -374,7 +384,7 @@ def test_xenon_boltzmann_solution_counts_two_electrons_per_double_ionization(
     assert rate > 0.0
     assert solution.net_ionization == tiny(2.0 * rate, 1e-12)
     # the field's power goes into the collisions and the new electrons, up to the grid
-    # (2.0e-3 here, a quarter of that on 600 cells)
+    # (2.0e-3 here, 0.6e-3 on 600 cells)
     power = solution.power
     lost = power["elastic"] + power["inelastic"] + power["growth"]
     assert power["field"] == tiny(lost, 2.5e-3)

@@ -138,8 +138,9 @@ class BoltzmannSolution:
             process name, per molecule of the process's own gas or state; the
             superelastic inverse of process ``name`` is ``"name (superelastic)"``,
             per molecule of its upper state.
-        net_ionization: ``sum x k_ionization - sum x k_attachment`` in m^3/s, the
-            electron growth frequency divided by ``N``.
+        net_ionization: ``sum x q k_ionization - sum x k_attachment`` in m^3/s,
+            ``q`` the `electrons` each ionization releases (1, or 2 for double
+            ionization): the electron growth frequency divided by ``N``.
         townsend_coefficient: The reduced Townsend coefficient ``alpha / N`` in
             m^2 (negative if attachment wins), from ``mu N``, ``D N`` and
             ``net_ionization`` by ``(alpha/N)^2 DN - (alpha/N) muN E/N + k = 0``.
