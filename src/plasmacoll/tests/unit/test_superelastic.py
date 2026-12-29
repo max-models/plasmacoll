@@ -287,6 +287,6 @@ def test_explicit_energy_loss_sets_the_gain() -> None:
     assert inverse.cross_section.energy[0] == pytest.approx(1.5 * SUPERELASTIC_FLOOR)
 
 
-def test_excitations_with_a_state_skip_the_kernel() -> None:
-    assert _operator(DENSITY).kernel_plan("e") is None
+def test_excitations_with_a_state_use_the_kernel() -> None:
+    assert _operator(DENSITY).kernel_plan("e") is not None
     assert _operator(DENSITY, superelastic=False).kernel_plan("e") is not None

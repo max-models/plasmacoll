@@ -39,11 +39,11 @@ the bound: one fast marker that raises $\nu_{\max}$ takes no collisions from the
 15 % less at $\nu_{\max}\Delta t = 0.6$.)
 
 Steps 3 and 4 run in one compiled kernel (`plasmacoll.kernels.mcc_collide`, C++ on the CPU and
-CUDA on the GPU) for the common case: tabulated cross sections (`CrossSection`) and processes of
-the kinds `elastic`, `excitation`, `backscatter` and ionization by the species itself, with any
-scattering model and energy sharing. The density and temperature profiles of the backgrounds are
+CUDA on the GPU) for every kind of process with a tabulated cross section (`CrossSection`). A
+species with another cross section, a watched process or the `"rudd"` energy sharing runs the array
+operations. The density and temperature profiles of the backgrounds are
 evaluated in Python, at the candidates only. `MonteCarloCollisions.kernel_plan` says whether a
-species takes the kernel; the others run the array operations. Both draw the same distributions;
+species takes the kernel. Both draw the same distributions;
 `use_kernel=False` (or `PLASMACOLL_MCC_KERNEL=0`)
 selects the array operations. `MCCDiagnostics.energy_change` reports the kinetic energy the
 collisions added (the collided markers, the products, minus the removed markers), so an energy
@@ -129,7 +129,7 @@ $1 - e^{-\nu_{\max}\Delta t}$ of every call, and the operator warns once when it
 ## Variance reduction
 
 Three options change how the collisions are drawn, not their rates. They are off by default
-and take the array operations (a boosted or watched species) or both paths (stratified).
+and a watched species takes the array operations.
 
 **Forced collisions.** `CollisionProcess(..., boost=B)` draws the process $B$ times as often.
 Every such event makes the products with the weight $w/B$; the incident marker really collides

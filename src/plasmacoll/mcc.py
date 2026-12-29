@@ -112,6 +112,8 @@ from plasmacoll._types import Array
 from plasmacoll.background import NeutralBackground, is_dynamic
 from plasmacoll.constants import ELEMENTARY_CHARGE
 from plasmacoll.cross_sections import CrossSection
+from plasmacoll.kernels.collision_math import SCATTERING, SHARING
+from plasmacoll.kernels.mcc_collide.mcc_collide_numpy import KINDS
 from plasmacoll.markers import MarkerSet
 from plasmacoll.process import SUPERELASTIC_FLOOR, CollisionProcess
 
@@ -291,26 +293,35 @@ def _fake_cupy() -> bool:
     return fake_cupy_active()
 
 
-def _max_squared_speed(velocities: Array) -> float:
-    """Return the largest squared speed, without a temporary array on NumPy.
+def _component_rows(velocities: Array) -> tuple[list[Array], int, bool]:
+    """Return the velocity components as contiguous arrays, their stride and if copied.
 
-    ``velocities`` may be a transposed view of component-major storage
-    (``storage[:, :n].T``, as a code that stores markers that way hands it
-    over without copying); then a compiled kernel runs over the contiguous
-    component rows.
+    Component ``k`` of marker ``i`` is element ``i * stride`` of array ``k``. Views of
+    the storage where that is possible: rows of component-major storage, handed over as
+    ``storage[:, :n].T`` (stride 1), and ``(N, 3)`` storage (stride 3, the three arrays
+    overlap); other layouts are copied.
     """
+    if velocities.flags.c_contiguous and velocities.shape[1] == 3:
+        flat = velocities.reshape(-1)
+        return [flat[axis:] for axis in range(3)], 3, False
+    rows = velocities.T
+    if all(rows[axis].flags.c_contiguous for axis in range(3)):
+        return [rows[axis] for axis in range(3)], 1, False
+    lib = np if isinstance(velocities, np.ndarray) else xp
+    return [lib.ascontiguousarray(rows[axis]) for axis in range(3)], 1, True
+
+
+def _max_squared_speed(velocities: Array) -> float:
+    """Return the largest squared speed, by a compiled kernel on the host."""
     if velocities.shape[0] == 0:
         return 0.0
     if isinstance(velocities, np.ndarray):
-        rows = velocities.T
-        if all(rows[axis].flags.c_contiguous for axis in range(3)):
-            # component rows, e.g. a slice of component-major storage: compiled
-            from plasmacoll.kernels.max_squared_speed import kernel
+        from plasmacoll.kernels.max_squared_speed import kernel
 
-            result = np.zeros(1)
-            kernel(rows[0], rows[1], rows[2], result)
-            return float(result[0])
-        return float(np.einsum("ij,ij->i", velocities, velocities).max())
+        rows, stride, _ = _component_rows(velocities)
+        result = np.zeros(1)
+        kernel(*rows, stride, result)
+        return float(result[0])
     return float(xp.max(xp.sum(velocities**2, axis=1)))
 
 
@@ -1092,6 +1103,29 @@ class MonteCarloCollisions:
     # ------------------------------------------------------------------ #
     # Kinematics
     # ------------------------------------------------------------------ #
+    def _fragment_masses(
+        self, species: str, process: CollisionProcess
+    ) -> tuple[float, float] | None:
+        """The masses of the fragments of a recombination, None if none is tracked."""
+        # the neutral fragments carry the electron's mass: m_1 + m_2 = M + m
+        whole = self._backgrounds[process.background].mass + self._masses[species]
+        products = process.products
+        if "fragment" in products:
+            first = self._masses[products["fragment"]]
+            second = self._masses.get(products.get("partner_fragment", ""), 0.0)
+            second = second or whole - first
+        elif "partner_fragment" in products:
+            second = self._masses[products["partner_fragment"]]
+            first = whole - second
+        else:
+            return None
+        if not (first > 0.0 and second > 0.0):
+            raise ValueError(
+                f"the fragments of {process.name!r} need positive masses that the "
+                "ion's mass leaves room for"
+            )
+        return first, second
+
     def _dissociate(
         self,
         species: str,
@@ -1114,23 +1148,10 @@ class MonteCarloCollisions:
         """
         ion_mass = self._backgrounds[process.background].mass
         electron_mass = self._masses[species]
-        # the neutral fragments carry the electron's mass: m_1 + m_2 = M + m
-        whole = ion_mass + electron_mass
-        products = process.products
-        if "fragment" in products:
-            first = self._masses[products["fragment"]]
-            second = self._masses.get(products.get("partner_fragment", ""), 0.0)
-            second = second or whole - first
-        elif "partner_fragment" in products:
-            second = self._masses[products["partner_fragment"]]
-            first = whole - second
-        else:
+        fragments = self._fragment_masses(species, process)
+        if fragments is None:
             return
-        if not (first > 0.0 and second > 0.0):
-            raise ValueError(
-                f"the fragments of {process.name!r} need positive masses that the "
-                "ion's mass leaves room for"
-            )
+        first, second = fragments
         total = first + second
         momentum = electron_mass * velocity + ion_mass * neutral_velocities
         centre = momentum / total
@@ -1297,7 +1318,7 @@ class MonteCarloCollisions:
                     NewMarkers(
                         xp.array(positions[marker_indices], copy=True),
                         xp.array(velocity, copy=True),
-                        process.charge_change * weights[marker_indices],
+                        process.charge_change * event_weights(),
                     )
                 )
             add_optional("ion", neutral_velocities)
@@ -1613,21 +1634,23 @@ class MonteCarloCollisions:
         weights: Array,
         counts: np.ndarray,
         weight_sums: np.ndarray,
-        parents: Array,
-        electrons: Array,
-        ions: Array,
-        energy: np.ndarray,
-        num_products: int,
+        events: tuple[Array, Array, Array],
+        energy_change: float,
+        removed: Array,
         created: dict[str, list[NewMarkers]],
         diagnostics: MCCDiagnostics,
         consumed: dict[str, list[NewMarkers]],
     ) -> None:
-        """The counters, the products and the energy change after the kernel ran."""
-        for index, name in enumerate(plan.names):
-            diagnostics.counts[name] = int(counts[index])
-            diagnostics.weights[name] = float(weight_sums[index])
-        diagnostics.null_collisions = int(counts[plan.num_processes])
-        violations = int(counts[plan.num_processes + 1])
+        """The counters, the products and the reports of the events after the kernel ran."""
+        num = plan.num_processes
+        forced = counts[num + 3 :]
+        for index, record in enumerate(plan.records):
+            diagnostics.counts[record.name] = int(counts[index])
+            diagnostics.weights[record.name] = float(weight_sums[index])
+            if record.boost > 1.0 and counts[index] + forced[index]:
+                diagnostics.forced[record.name] = int(forced[index])
+        diagnostics.null_collisions = int(counts[num])
+        violations = int(counts[num + 1])
         diagnostics.bound_violations = violations
         if violations and not self._warned_bound:
             warnings.warn(
@@ -1637,44 +1660,50 @@ class MonteCarloCollisions:
                 stacklevel=3,
             )
             self._warned_bound = True
-        diagnostics.energy_change = float(energy[0])
-        if num_products == 0:
-            return
-        ion_species, background = plan.ion_species, plan.ionization_background
-        if ion_species is None or background is None:  # only ionization makes products
-            raise RuntimeError("products without an ionization process")
-        parents = parents[:num_products]
-        product_positions = xp.array(positions[parents], copy=True)
-        product_weights = xp.array(weights[parents], copy=True)
-        ion_velocities = xp.ascontiguousarray(ions[:, :num_products].T)
-        batches = {
-            species: xp.ascontiguousarray(electrons[:, :num_products].T),
-            ion_species: ion_velocities,
+        reports = {
+            "consumed": consumed,
+            "excited": self._excited,
+            "deexcited": self._deexcited,
+            "recombined": self._recombined,
         }
-        for product, product_velocities in batches.items():
-            created.setdefault(product, []).append(
-                NewMarkers(
-                    product_positions
-                    if product == species
-                    else xp.array(product_positions, copy=True),
-                    product_velocities,
-                    product_weights
-                    if product == species
-                    else xp.array(product_weights, copy=True),
-                    parents if product == species else xp.array(parents, copy=True),
-                )
-            )
-            diagnostics.energy_change += _kinetic_energy(
-                self._masses[product], product_weights, product_velocities
-            )
-        # each ionization consumed one neutral of its background
-        consumed.setdefault(background, []).append(
-            NewMarkers(
-                xp.array(product_positions, copy=True),
-                xp.array(ion_velocities, copy=True),
-                xp.array(product_weights, copy=True),
-            )
-        )
+        parents, rows = events[0], events[2]
+        # the events are sorted by their process, the forced ones after all others
+        recorded = np.array([record.recorded for record in plan.records])
+        sizes = np.concatenate([counts[:num] * recorded, forced * recorded])
+        starts = np.cumsum(sizes) - sizes
+        for index, record in enumerate(plan.records):
+            for code in (index + num, index):
+                size, start = int(sizes[code]), int(starts[code])
+                if size == 0:
+                    continue
+                batch = slice(start, start + size)
+                markers = parents[batch]
+
+                def new(
+                    slot: int, factor: float, of: Array | None, batch=batch,
+                    markers=markers, record=record,
+                ) -> NewMarkers:  # fmt: skip
+                    """The markers with velocity ``slot`` of the events of the batch."""
+                    weight = weights[markers]
+                    if factor != record.boost:
+                        weight = weight * (factor / record.boost)
+                    velocities = rows[3 * slot : 3 * slot + 3, batch].T
+                    return NewMarkers(
+                        positions[markers],
+                        xp.array(velocities, dtype=float, order="C", copy=True),
+                        weight,
+                        of if of is None else xp.array(of, copy=True),
+                    )
+
+                for report, name in record.reports:
+                    reports[report].setdefault(name, []).append(new(0, 1.0, None))
+                for product, slot, factor, inherits in record.products:
+                    created.setdefault(product, []).append(
+                        new(slot, factor, markers if inherits else None)
+                    )
+                if record.removes and code == index:
+                    removed[markers] = True
+        diagnostics.energy_change = energy_change + self._products_energy(created)
 
     def _local_gas(
         self, plan: _KernelPlan, positions: Array, candidates: Array
@@ -1699,103 +1728,6 @@ class MonteCarloCollisions:
                     thermal[index] = xp.sqrt(warmth)
         return density, thermal
 
-    def _collide_kernel_device(
-        self,
-        species: str,
-        plan: _KernelPlan,
-        positions: Array,
-        velocities: Array,
-        weights: Array,
-        candidates: Array,
-        nu_max: float,
-        dt: float,
-        created: dict[str, list[NewMarkers]],
-        diagnostics: MCCDiagnostics,
-        consumed: dict[str, list[NewMarkers]],
-        alive: Array | None,
-    ) -> None:
-        """`_collide_kernel` on the device: one thread per candidate, one readback."""
-        from plasmacoll.kernels.mcc_collide import kernel
-
-        num = int(candidates.shape[0])
-        rows = velocities.T
-        components = [rows[0], rows[1], rows[2]]
-        copied = [not row.flags.c_contiguous for row in components]
-        components = [
-            xp.ascontiguousarray(row) if copy else row
-            for row, copy in zip(components, copied, strict=True)
-        ]
-        seed = draw_seed(self._host_rng)
-        # the shift of the evenly spread process numbers (`_kronecker`); -1: independent
-        stratum = float(self._host_rng.random()) if self._stratified else -1.0
-        density_factor, thermal_factor = self._local_gas(plan, positions, candidates)
-        # the last slots of the counts: null collisions, bound violations, products
-        counts = xp.zeros(plan.num_processes + 3, dtype=xp.int64)
-        weight_sums = xp.zeros(plan.num_processes)
-        parents = xp.empty(num, dtype=xp.int64)
-        electrons = xp.empty((3, num))
-        ions = xp.empty((3, num))
-        energy = xp.zeros(1)
-        alive_bytes = (
-            xp.zeros(0, dtype=xp.int8)
-            if alive is None
-            else xp.asarray(alive, dtype=bool).view(xp.int8)
-        )
-        kernel(
-            *components,
-            xp.asarray(weights, dtype=float),
-            xp.asarray(candidates, dtype=xp.int64),
-            seed,
-            stratum,
-            density_factor,
-            thermal_factor,
-            float(nu_max),
-            float(dt),
-            float(self._masses[species]),
-            *plan.device_arguments(),
-            counts,
-            weight_sums,
-            parents,
-            electrons,
-            ions,
-            energy,
-            alive_bytes,
-            n_threads=num,
-        )
-        for axis, copy in enumerate(copied):
-            if copy:
-                rows[axis] = components[axis]
-        # the counts, the weight sums and the energy change in one transfer (a
-        # readback waits for the device)
-        packed = xp.to_numpy(
-            xp.concatenate([counts.astype(xp.float64), weight_sums, energy])
-        )
-        host_counts = packed[: plan.num_processes + 3].astype(np.int64)
-        host_weights = packed[plan.num_processes + 3 : -1]
-        host_energy = packed[-1:]
-        made = int(host_counts[-1])
-        if made:  # the products were appended in any order: sort by their parent
-            order = xp.argsort(parents[:made])
-            parents = parents[:made][order]
-            electrons = electrons[:, :made][:, order]
-            ions = ions[:, :made][:, order]
-        self._finish_kernel(
-            species,
-            plan,
-            positions,
-            weights,
-            host_counts,
-            host_weights,
-            parents,
-            electrons,
-            ions,
-            host_energy,
-            int(host_counts[-1]),
-            created,
-            diagnostics,
-            consumed,
-        )
-
     @sp.profile("plasmacoll.collide_kernel", tags=PROFILE_TAGS)
     def _collide_kernel(
         self,
@@ -1807,73 +1739,70 @@ class MonteCarloCollisions:
         candidates: Array,
         nu_max: float,
         dt: float,
+        removed: Array,
         created: dict[str, list[NewMarkers]],
         diagnostics: MCCDiagnostics,
         consumed: dict[str, list[NewMarkers]],
         alive: Array | None = None,
     ) -> None:
-        """Collide the ``candidates`` with the compiled kernel (see `kernel_plan`)."""
+        """Collide the ``candidates`` with the compiled kernel (see `kernel_plan`).
+
+        On the device: one thread per candidate, dead ones skipped, and one readback.
+        """
         from plasmacoll.kernels.mcc_collide import kernel
 
-        num = int(candidates.shape[0])
-        if xp.is_gpu(velocities):
-            self._collide_kernel_device(
-                species,
-                plan,
-                positions,
-                velocities,
-                weights,
-                candidates,
-                nu_max,
-                dt,
-                created,
-                diagnostics,
-                consumed,
-                alive,
-            )
-            return
-        # one contiguous row per component: views where the caller stores the
-        # markers component-major (as picnic does), otherwise copies
-        rows = velocities.T
-        components = [rows[0], rows[1], rows[2]]
-        copied = [not row.flags.c_contiguous for row in components]
-        components = [
-            np.ascontiguousarray(row) if copy else row
-            for row, copy in zip(components, copied, strict=True)
-        ]
+        on_device = xp.is_gpu(velocities)
+        lib: Any = xp if on_device else np
+        num, num_processes = int(candidates.shape[0]), plan.num_processes
+        rows, stride, copied = _component_rows(velocities)
         seed = draw_seed(self._host_rng)
         # the shift of the evenly spread process numbers (`_kronecker`); -1: independent
         stratum = float(self._host_rng.random()) if self._stratified else -1.0
-        density_factor, thermal_factor = self._local_gas(plan, positions, candidates)
-        # the last slots: null collisions, bound violations, products
-        counts = np.zeros(plan.num_processes + 3, dtype=np.int64)
-        weight_sums = np.zeros(plan.num_processes)
-        parents = np.empty(num, dtype=np.int64)
-        electrons = np.empty((3, num))
-        ions = np.empty((3, num))
-        energy = np.zeros(1)
-        kernel(
-            *components,
-            np.ascontiguousarray(weights, dtype=float),
-            np.ascontiguousarray(candidates, dtype=np.int64),
-            seed,
-            stratum,
-            density_factor,
-            thermal_factor,
-            float(nu_max),
-            float(dt),
-            float(self._masses[species]),
-            *plan.arguments,
-            counts,
-            weight_sums,
-            parents,
-            electrons,
-            ions,
-            energy,
-        )
-        for axis, copy in enumerate(copied):
-            if copy:
-                rows[axis] = components[axis]
+        # collisions per process, null collisions, bound violations, recorded events,
+        # forced events per process
+        counts = lib.zeros(2 * num_processes + 3, dtype=np.int64)
+        weight_sums = lib.zeros(num_processes)
+        room = num if any(record.recorded for record in plan.records) else 0
+        parents, codes = (lib.empty(room, dtype=np.int64) for _ in range(2))
+        products = lib.empty((9, room))
+        energy = lib.zeros(1)
+        arguments = [
+            *(*rows, stride),
+            lib.ascontiguousarray(weights, dtype=float),
+            lib.ascontiguousarray(candidates, dtype=np.int64),
+            *(seed, stratum, *self._local_gas(plan, positions, candidates)),
+            *(float(nu_max), float(dt), float(self._masses[species])),
+            *(plan.device_arguments() if on_device else plan.arguments),
+            *(counts, weight_sums, parents, codes, products, energy),
+        ]
+        if on_device:
+            alive_bytes = (
+                xp.zeros(0, dtype=xp.int8)
+                if alive is None
+                else xp.asarray(alive, dtype=bool).view(xp.int8)
+            )
+            kernel(*arguments, alive_bytes, n_threads=num)
+            # everything the host needs in one transfer (a readback waits for the device)
+            packed = xp.to_numpy(
+                xp.concatenate([counts.astype(xp.float64), weight_sums, energy])
+            )
+            counts = packed[: 2 * num_processes + 3].astype(np.int64)
+            weight_sums, energy = packed[counts.size : -1], packed[-1:]
+        else:
+            kernel(*arguments)
+        if copied:
+            for axis, row in enumerate(rows):
+                velocities[:, axis] = row
+        made = int(counts[num_processes + 2])
+        parents, codes, products = parents[:made], codes[:made], products[:, :made]
+        if made and (on_device or plan.mixes_events):
+            # by process, then by marker (the device appends them in any order)
+            order = (
+                xp.argsort(codes * int(velocities.shape[0]) + parents)
+                if on_device
+                else np.argsort(codes, kind="stable")
+            )
+            parents, codes, products = parents[order], codes[order], products[:, order]
         self._finish_kernel(
             species,
             plan,
@@ -1881,11 +1810,9 @@ class MonteCarloCollisions:
             weights,
             counts,
             weight_sums,
-            parents,
-            electrons,
-            ions,
-            energy,
-            int(counts[-1]),
+            (parents, codes, products),
+            float(energy[0]),
+            removed,
             created,
             diagnostics,
             consumed,
@@ -2034,12 +1961,22 @@ class MonteCarloCollisions:
                 candidates,
                 nu_max,
                 dt,
+                removed,
                 created,
                 diagnostics,
                 consumed,
                 alive,
             )
-            return MCCResult(velocities, removed, created, diagnostics, consumed)
+            return MCCResult(
+                velocities,
+                removed,
+                created,
+                diagnostics,
+                consumed,
+                excited=self._excited,
+                deexcited=self._deexcited,
+                recombined=self._recombined,
+            )
 
         mass = self._masses[species]
         candidate_weights = weights[candidates]
@@ -2078,13 +2015,11 @@ class MonteCarloCollisions:
     def kernel_plan(self, species: str) -> _KernelPlan | None:
         """Return the arrays of the compiled collision step of ``species``, or None.
 
-        The compiled kernel (``plasmacoll.kernels.mcc_collide``) covers the
-        common case: tabulated cross sections (`CrossSection`), and
-        processes of the kinds ``elastic`` and ``excitation`` (no products),
-        ``backscatter`` (no products) and ``ionization`` by the species itself
-        (an ``electron`` of the species and one ``ion`` species for all). Other
-        species collide through the array operations of `collide`, as do
-        species with a boosted or a watched (``scores``) process.
+        The compiled kernel (``plasmacoll.kernels.mcc_collide``) covers every kind of
+        process with a tabulated cross section (`CrossSection`). A species collides
+        through the array operations of `collide` instead if one of its processes has
+        another cross section or the ``"rudd"`` energy sharing, or is watched
+        (``scores``).
         """
         if species not in self._kernel_plans:
             self._kernel_plans[species] = _KernelPlan.build(self, species)
@@ -2359,24 +2294,88 @@ class MonteCarloCollisions:
         return [self._rng, self._candidate_rng]
 
 
-_KERNEL_KINDS = {"elastic": 0, "excitation": 0, "backscatter": 1, "ionization": 2}
+#: The kinematics (`KINDS` of ``mcc_collide_numpy.py``) of the kinds of processes that are
+#: not named after it, but for ionization.
+_KERNEL_KINDS = {
+    "elastic": "scatter",
+    "excitation": "scatter",
+    "superelastic": "scatter",
+    "dissociation": "scatter",
+    "attachment": "transfer",
+    "charge_transfer": "transfer",
+    "dissociative_attachment": "transfer",
+    "recombination": "transfer",
+    "stripping": "transfer",
+    "three_body_recombination": "transfer",
+}
+#: The velocity of an event that each product takes, by role: 0 the neutral's, 1 and 2 those
+#: of the products of the kernel (``mcc_collide_numpy.py``), 1 else the incident marker's.
+_KERNEL_SLOTS: dict[str, dict[str, int]] = {
+    "ionization": {"electron": 1, "ion": 0, "fragment": 0},
+    "ion_ionization": {"ion": 2, "electron": 1, "fragment": 0},
+    "beam_ionization": {"ion": 0, "electron": 1},
+    "detachment": {"electron": 1},
+    "dissociative_recombination": {"fragment": 1, "partner_fragment": 2},
+    "backscatter": {"neutral": 1},
+    "scatter": {"fragment": 0},
+}
+_TRANSFER_SLOTS: dict[str, dict[str, int]] = {
+    "attachment": {"negative_ion": 0},
+    "charge_transfer": {"ion": 0, "neutral": 1},
+    "dissociative_attachment": {"negative_ion": 0, "fragment": 0},
+    "recombination": {"neutral": 0},
+    "stripping": {"projectile": 1, "electron": 1, "ion": 0},
+    "three_body_recombination": {"neutral": 0},
+}
+#: The kinds whose collisions remove the incident marker.
+_REMOVING_KINDS = (
+    "attachment",
+    "charge_transfer",
+    "detachment",
+    "dissociative_attachment",
+    "dissociative_recombination",
+    "recombination",
+    "stripping",
+    "three_body_recombination",
+)
+
+
+class _EventRecord(NamedTuple):
+    """What becomes of the events of one process, see `_KernelPlan`."""
+
+    name: str
+    boost: float
+    removes: bool
+    #: ``(field of the result, name)`` of the reports of its neutrals
+    reports: tuple[tuple[str, str], ...]
+    #: ``(species, velocity slot, weight factor, whether it names the parents)``
+    products: tuple[tuple[str, int, float, bool], ...]
+
+    @property
+    def recorded(self) -> bool:
+        """Whether the kernel writes down the events."""
+        return self.removes or bool(self.reports or self.products)
 
 
 @dataclass
 class _KernelPlan:
     """The per-process arrays of `MonteCarloCollisions` for the ``mcc_collide`` kernel."""
 
-    names: tuple[str, ...]
+    records: tuple[_EventRecord, ...]
     arguments: tuple[Any, ...]
     backgrounds: tuple[str, ...]
-    ion_species: str | None
-    ionization_background: str | None
     _device_arguments: tuple[Any, ...] | None = None
 
     @property
     def num_processes(self) -> int:
         """The number of processes."""
-        return len(self.names)
+        return len(self.records)
+
+    @property
+    def mixes_events(self) -> bool:
+        """Whether the recorded events may be of more than one kind."""
+        recorded = [record for record in self.records if record.recorded]
+        return len(recorded) > 1 or any(record.boost > 1.0 for record in recorded)
 
     def device_arguments(self) -> tuple[Any, ...]:
         """The per-process arrays on the device, copied once."""
@@ -2384,98 +2383,122 @@ class _KernelPlan:
             self._device_arguments = tuple(xp.asarray(a) for a in self.arguments)
         return self._device_arguments
 
+    @staticmethod
+    def _covers(collisions: MonteCarloCollisions, process: CollisionProcess) -> bool:
+        """Whether the kernel can collide with ``process``."""
+        return (
+            type(process.cross_section) is CrossSection
+            and process.name not in collisions._score_names
+            and process.scattering in SCATTERING
+            and (not process.is_ionization or process.energy_sharing in SHARING)
+        )
+
+    @staticmethod
+    def _record(process: CollisionProcess, kind: str) -> _EventRecord:
+        """What becomes of the events of ``process``, in the order of `_collide_process`."""
+        reports = []
+        if process.consumes_neutral:
+            reports.append(("consumed", process.background))
+        if process.is_recombination:
+            reports.append(("recombined", process.background))
+        elif process.upper_state is not None:
+            reports.append(("excited", process.upper_state))
+        elif process.kind == "superelastic":
+            reports.append(("deexcited", process.background))
+        slots = (
+            _TRANSFER_SLOTS[process.kind] if kind == "transfer" else _KERNEL_SLOTS[kind]
+        )
+        products = []
+        for role, slot in slots.items():
+            if role not in process.products:
+                continue
+            released = process.kind == "stripping" and role == "electron"
+            factor = float(process.charge_change) if released else 1.0
+            products.append((process.products[role], slot, factor, not released))
+        return _EventRecord(
+            process.name,
+            float(process.boost),
+            process.kind in _REMOVING_KINDS,
+            tuple(reports),
+            tuple(products),
+        )
+
     @classmethod
     def build(
         cls, collisions: MonteCarloCollisions, species: str
     ) -> _KernelPlan | None:
         """The plan of ``species``, or None where the kernel does not apply."""
         processes = collisions._processes.get(species, ())
-        if not processes:
+        if not processes or not all(cls._covers(collisions, p) for p in processes):
             return None
-        if any(p.boost != 1.0 or p.name in collisions._score_names for p in processes):
-            return None
-        if any(p.upper_state is not None for p in processes):
-            # the excitations of a state are reported per event
-            return None
-        backgrounds = list(dict.fromkeys(p.background for p in processes))
-        ion_species = set()
-        ionizing = set()
+        third_bodies = [p.third_body for p in processes if p.third_body is not None]
+        backgrounds = list(
+            dict.fromkeys([*(p.background for p in processes), *third_bodies])
+        )
+        gases = collisions._backgrounds
+        kinds, records, densities, losses, masses, energies, sigmas = (
+            [] for _ in range(7)
+        )
         for process in processes:
-            if type(process.cross_section) is not CrossSection:
-                return None
-            if process.kind not in _KERNEL_KINDS:
-                return None
-            if process.scattering not in (
-                "isotropic",
-                "vahedi_surendra",
-                "okhrimovskyy",
-            ):
-                return None
-            if process.kind == "ionization":
-                if set(process.products) != {"electron", "ion"}:
-                    return None
-                if process.products["electron"] != species:
-                    return None
-                if process.energy_sharing not in ("equal", "uniform", "opal"):
-                    return None
-                if process.energy_sharing == "opal" and not process.sharing_energy:
-                    return None
-                ion_species.add(process.products["ion"])
-                ionizing.add(process.background)
-            elif process.products:
-                return None
-        if len(ion_species) > 1 or len(ionizing) > 1:
-            return None
-        sharing_code = {"equal": 0, "uniform": 1, "opal": 2}
-        scattering_code = {"isotropic": 0, "vahedi_surendra": 1, "okhrimovskyy": 2}
-        energies, sigmas, starts, lengths = [], [], [], []
-        start = 0
-        for process in processes:
-            energy = np.asarray(xp.to_numpy(process.cross_section.energy), dtype=float)
-            sigma = np.asarray(xp.to_numpy(process.cross_section.sigma), dtype=float)
-            energies.append(energy)
-            sigmas.append(sigma)
-            starts.append(start)
-            lengths.append(len(energy))
-            start += len(energy)
-        bgs = [collisions._backgrounds[name] for name in backgrounds]
+            kind = _KERNEL_KINDS.get(process.kind, process.kind)
+            loss = process.loss
+            density = process.boost * gases[process.background].density
+            if process.third_body is not None:
+                density *= gases[process.third_body].density
+            products = (0.0, 0.0)
+            if process.is_ionization:
+                own = process.products["electron"] == species
+                kind = "ionization" if own else "ion_ionization"
+            if "electron" in process.products:
+                products = (collisions._masses[process.products["electron"]], 0.0)
+            if kind == "dissociative_recombination":
+                products = collisions._fragment_masses(species, process)
+                loss = -process.energy_release
+                if products is None:  # no fragment is tracked
+                    kind, products = "transfer", (0.0, 0.0)
+            kinds.append(KINDS[kind])
+            named = "dissociative_recombination"
+            records.append(
+                cls._record(process, named if process.kind == named else kind)
+            )
+            densities.append(density)
+            losses.append(loss * ELEMENTARY_CHARGE)
+            masses.append(products)
+            table = process.cross_section
+            energies.append(np.asarray(xp.to_numpy(table.energy), dtype=float))
+            sigmas.append(np.asarray(xp.to_numpy(table.sigma), dtype=float))
+        lengths = np.array([energy.size for energy in energies], dtype=np.int64)
+        index_of = {name: index for index, name in enumerate(backgrounds)}
+        gas = [gases[name] for name in backgrounds]
+
+        def integers(values: Iterable[int]) -> np.ndarray:
+            return np.array(list(values), dtype=np.int64)
+
         arguments = (
-            np.array([bg.mass for bg in bgs], dtype=float),
-            np.array([bg.thermal_speed for bg in bgs], dtype=float),
+            np.array([g.mass for g in gas], dtype=float),
+            np.array([g.thermal_speed for g in gas], dtype=float),
             np.array(
-                [np.broadcast_to(np.asarray(bg.drift, dtype=float), 3) for bg in bgs],
-                dtype=float,
-            ).reshape(len(bgs), 3),
-            np.array([_KERNEL_KINDS[p.kind] for p in processes], dtype=np.int64),
-            np.array(
-                [scattering_code[p.scattering] for p in processes], dtype=np.int64
-            ),
-            np.array(
-                [backgrounds.index(p.background) for p in processes], dtype=np.int64
-            ),
-            np.array(
-                [collisions._backgrounds[p.background].density for p in processes],
-                dtype=float,
-            ),
+                [np.broadcast_to(np.asarray(g.drift, dtype=float), 3) for g in gas]
+            ).reshape(len(gas), 3),
+            integers(kinds),
+            integers(SCATTERING[p.scattering] for p in processes),
+            integers(index_of[p.background] for p in processes),
+            integers(index_of.get(p.third_body or "", -1) for p in processes),
+            np.array(densities, dtype=float),
+            np.array([p.boost for p in processes], dtype=float),
+            integers(record.recorded for record in records),
+            integers(record.removes for record in records),
             np.array([collisions._energy_mass(species, p) for p in processes]),
-            np.array([p.loss * ELEMENTARY_CHARGE for p in processes], dtype=float),
+            np.array(losses, dtype=float),
             np.array([p.cross_section.threshold for p in processes], dtype=float),
-            np.array(
-                [sharing_code.get(p.energy_sharing, 0) for p in processes],
-                dtype=np.int64,
-            ),
+            integers(SHARING.get(p.energy_sharing, 0) for p in processes),
             np.array(
                 [float(p.sharing_energy or 0.0) * ELEMENTARY_CHARGE for p in processes]
             ),
-            np.array(starts, dtype=np.int64),
-            np.array(lengths, dtype=np.int64),
+            np.array(masses, dtype=float).reshape(len(processes), 2),
+            np.cumsum(lengths) - lengths,
+            lengths,
             np.concatenate(energies),
             np.concatenate(sigmas),
         )
-        return cls(
-            names=tuple(p.name for p in processes),
-            arguments=arguments,
-            backgrounds=tuple(backgrounds),
-            ion_species=next(iter(ion_species), None),
-            ionization_background=next(iter(ionizing), None),
-        )
+        return cls(tuple(records), arguments, tuple(backgrounds))

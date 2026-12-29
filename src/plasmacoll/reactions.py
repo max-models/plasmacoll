@@ -55,12 +55,9 @@ from plasmacoll.constants import ELEMENTARY_CHARGE
 from plasmacoll.coulomb import CellMarkers, _rank_scale, _rng, _run
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.kernels.cell_extremes import kernel as _extremes_kernel
+from plasmacoll.kernels.collision_math import SCATTERING, SHARING
 from plasmacoll.kernels.react_collide import kernel as _react_kernel
-from plasmacoll.kernels.react_collide.react_collide_numpy import (
-    KINDS,
-    SCATTERING,
-    SHARING,
-)
+from plasmacoll.kernels.react_collide.react_collide_numpy import KINDS
 from plasmacoll.mcc import NewMarkers, draw_seed
 from plasmacoll.process import ENERGY_SHARING, SCATTERING_MODELS
 

@@ -208,8 +208,7 @@ deexcited = result.deexcited["Ar*"]  # where the superelastic collisions took th
 
 With the upper density of a Boltzmann distribution at the electron temperature, the electrons
 keep a Maxwellian (`test_superelastic.py`). The excitations and de-excitations of a state are
-reported per event, for a code that tracks the excited density; species with such a process
-collide through the array operations, not the compiled kernel.
+reported per event, for a code that tracks the excited density.
 
 ## Recombination
 

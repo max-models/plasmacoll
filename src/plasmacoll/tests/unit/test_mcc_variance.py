@@ -159,9 +159,9 @@ def test_collide_now_refuses_a_boosted_process() -> None:
         mcc.collide_now("e", xp.zeros((3, 1)), beam(3, ENERGY, M_E), xp.ones(3))
 
 
-def test_a_boosted_process_has_no_kernel_plan() -> None:
+def test_a_boosted_process_has_a_kernel_plan() -> None:
     assert _operator(_ionizing()).kernel_plan("e") is not None
-    assert _operator(_ionizing(2.0)).kernel_plan("e") is None
+    assert _operator(_ionizing(2.0)).kernel_plan("e") is not None
 
 
 # --------------------------------------------------------------------------- #
