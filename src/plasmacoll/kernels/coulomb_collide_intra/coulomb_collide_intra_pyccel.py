@@ -1,6 +1,7 @@
 """Binary Coulomb collisions of the markers of one species with each other, per cell.
 
-The Pyccel version (CPU) of the ``coulomb_collide_intra`` kernel;
+The Pyccel version (CPU) of the ``coulomb_collide_intra`` kernel, run where the C++ one
+(``coulomb_collide_intra_cpp.cpp``) cannot be built;
 ``coulomb_collide_intra_cuda.cu`` next to this file is the CUDA version (GPU) and
 ``coulomb_collide_intra_numpy.py`` runs this file as plain Python, all with the same
 arguments. :func:`plasmacoll.coulomb.collide_intra` calls it.

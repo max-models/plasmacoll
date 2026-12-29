@@ -140,6 +140,7 @@ def mcc_collide(
     candidates: "int64[:]",
     normals: "float[:,:]",
     uniforms: "float[:,:]",
+    density_factor: "float[:,:]",
     nu_max: float,
     dt: float,
     mass: float,
@@ -177,7 +178,9 @@ def mcc_collide(
     markers, updated in place; ``normals`` ``(3 B, C)`` the
     standard normal draws of the neutral velocities (``B`` backgrounds, ``C``
     candidates); ``uniforms`` ``(6, C)``: the process draw, then two pairs for the
-    scattering directions and one for the energy sharing. Per process: its ``kind``
+    scattering directions and one for the energy sharing; ``density_factor`` ``(B, C)``
+    the factor of each background's density where the candidate is, or ``(B, 0)`` when
+    every background is uniform. Per process: its ``kind``
     (``SCATTER``, ``BACKSCATTER``, ``IONIZATION``), ``scattering`` model, background,
     density (1/m^3), the mass of its lookup energy, its energy ``loss`` (J), threshold
     (eV), energy ``sharing`` and its width (J), and its table in ``table_energy`` and
@@ -215,7 +218,10 @@ def mcc_collide(
                 table_length[p],
                 threshold[p],
             )
-            frequency[p] = density[p] * sigma * g
+            local = density[p]
+            if density_factor.shape[1] > 0:
+                local = local * density_factor[b, c]
+            frequency[p] = local * sigma * g
             total = total + frequency[p]
         if total > nu_max * (1.0 + 1.0e-9):
             counts[num_processes + 1] += 1

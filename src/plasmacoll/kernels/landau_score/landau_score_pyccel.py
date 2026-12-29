@@ -1,6 +1,7 @@
 """The gradient of the discrete entropy of every marker, per cell.
 
-The Pyccel version (CPU) of the ``landau_score`` kernel; ``landau_score_cuda.cu``
+The Pyccel version (CPU) of the ``landau_score`` kernel, run where the C++ one
+(``landau_score_cpp.cpp``) cannot be built; ``landau_score_cuda.cu``
 next to this file is the CUDA version (GPU) and ``landau_score_numpy.py`` runs this
 file as plain Python, all with the same arguments. :mod:`plasmacoll.landau` calls it.
 """

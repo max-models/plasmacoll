@@ -8,7 +8,8 @@ Every kernel ``<name>`` lives in its own folder, with versions that take the sam
     plasmacoll/kernels/<name>/<name>_numpy.py    CPU, when nothing can be compiled
     plasmacoll/kernels/<name>/<name>_cuda.cu     GPU, compiled with NVRTC
 
-A kernel has a C++ or a Pyccel version; new ones are C++ (so far ``mcc_collide``).
+Every kernel has a C++ version, which runs first; the older ones keep their Pyccel version
+for installs without a C++ compiler. Code that C++ versions share is in ``kernels/*.hpp``.
 ``kernel(...)`` runs the CUDA version when the arrays are CuPy arrays and the compiled
 host version otherwise (see `cunumpy.kernels.KernelPackage`). The builds are
 kept under ``PLASMACOLL_KERNEL_CACHE`` (default ``~/.cache/plasmacoll/kernels``;
@@ -19,7 +20,8 @@ The kernels include those of the binary Coulomb collisions (`plasmacoll.coulomb`
 their CUDA versions in ``coulomb_pair.cuh``; those of the Landau collisions
 (`plasmacoll.landau`): ``landau_density``, ``landau_score`` and ``landau_drift``, and
 their pair forms ``landau_density_pairs``, ``landau_score_pairs`` and
-``landau_drift_pairs`` (CPU only).
+``landau_drift_pairs`` (CPU only). ``cell_sums`` sums the weights and velocity moments of
+the cells for both.
 """
 
 import cunumpy as xp

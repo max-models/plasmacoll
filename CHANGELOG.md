@@ -25,6 +25,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
+- Every kernel has a C++ version, which runs first; the Pyccel versions stay for installs
+  without a C++ compiler. Against Pyccel the Landau kernels are 1.7 to 3 times faster (an inline
+  `exp` and inverse root that vectorise), the Coulomb and DSMC ones 1.1 to 1.2 times.
+- `mcc_collide` takes backgrounds with a density or temperature profile, a `DynamicProfile`
+  included; before, one profile sent the species to the array operations. Seeded runs with a
+  profile change.
+- `CellMarkers` sums the weights and velocity moments of NumPy markers with a new kernel
+  (`cell_sums`) and refuses a cell key outside the cells. A Coulomb step of 300 000 markers
+  takes half the time on four threads.
+- `max_squared_speed` writes its result to an output argument.
 - The `mcc_collide` kernel is C++ instead of Pyccel (without a C++ compiler the NumPy version
   runs), 1.1 to 1.4 times faster on one thread. It takes the time step after `nu_max` and returns
   the number of products in the last slot of `counts`.

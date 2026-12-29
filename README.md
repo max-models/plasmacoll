@@ -49,7 +49,7 @@ optionally in an electric field, for testing cross-section sets.
   the markers of plasma species with each other in every cell
   (Takizuka-Abe pairing, Nanbu or Takizuka-Abe scattering, unequal
   weights after Pérez et al., the NRL Coulomb logarithm per cell), with
-  compiled Pyccel and CUDA kernels. `plasmacoll.landau` takes the same
+  compiled C++ and CUDA kernels. `plasmacoll.landau` takes the same
   markers and collides them deterministically by a metriplectic particle
   Landau operator: number, momentum and energy kept in every cell for
   any weights, and an entropy that grows in every step.

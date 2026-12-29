@@ -1,6 +1,7 @@
 """The regularised density of every marker at its own velocity, each pair of a cell once.
 
-The Pyccel version (CPU) of the ``landau_density_pairs`` kernel;
+The Pyccel version (CPU) of the ``landau_density_pairs`` kernel, run where the C++ one
+(``landau_density_pairs_cpp.cpp``) cannot be built;
 ``landau_density_pairs_numpy.py`` next to this file runs it as plain Python, with the
 same arguments. :mod:`plasmacoll.landau` calls it.
 """

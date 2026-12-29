@@ -1,4 +1,4 @@
-"""The Landau kernels: Pyccel against NumPy, and the CUDA arithmetic on the CPU.
+"""The Landau kernels: C++ and Pyccel against NumPy, and the CUDA arithmetic on the CPU.
 
 The NumPy versions run the Pyccel source as Python, so all versions agree to round-off.
 The CUDA versions are compiled as C++ and run one thread (marker) after the other, with
@@ -6,6 +6,8 @@ the stubs of test_coulomb_kernels.py.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 import cunumpy as xp
 import numpy as np
@@ -96,11 +98,15 @@ def _kernels(case, implementation):
     return density, score, intra, inter
 
 
-def test_compiled_landau_kernels_match_numpy():
-    """The Pyccel and NumPy versions give the same densities, scores and drifts."""
+@pytest.mark.parametrize("version", ["cpp", "pyccel"])
+def test_compiled_landau_kernels_match_numpy(version):
+    """The compiled and NumPy versions give the same densities, scores and drifts."""
     case = _case(1)
+    for kernel in (DENSITY, SCORE, DRIFT):
+        host: Any = kernel.host_kernel
+        assert host.kernel.get(version) is not None
     for compiled, plain in zip(
-        _kernels(case, "pyccel"), _kernels(case, "numpy"), strict=True
+        _kernels(case, version), _kernels(case, "numpy"), strict=True
     ):
         np.testing.assert_allclose(compiled, plain, rtol=1e-13, atol=1e-13)
 
@@ -149,11 +155,14 @@ def _pair_kernels(case, implementation):
     return density, score, intra, inter_a, inter_b
 
 
-@pytest.mark.parametrize("implementation", ["pyccel", "numpy"])
+@pytest.mark.parametrize("implementation", ["cpp", "pyccel", "numpy"])
 def test_pair_kernels_match_the_per_marker_kernels(implementation):
     """Each pair once gives the sums of one thread per marker, empty cells included."""
     case = _case(4)
     expected = _kernels(case, "pyccel")
+    for kernel in (DENSITY_PAIRS, SCORE_PAIRS, DRIFT_PAIRS):
+        host: Any = kernel.host_kernel
+        assert host.kernel.get(implementation) is not None
     got = _pair_kernels(case, implementation)
     keys_b = np.repeat(np.arange(len(COUNTS_B)), COUNTS_B).astype(np.int64)
     inter_b = np.empty_like(case["vb"])
@@ -275,3 +284,27 @@ def test_landau_kernels_cuda_arithmetic_matches_cpu(tmp_path):
             folder, kernel.cuda_kernel, arrays, views, (na, call), [output]
         )
         np.testing.assert_allclose(result, reference, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("version", ["cpp", "pyccel"])
+def test_landau_kernels_far_pairs_and_a_not_a_number(version):
+    """A Gaussian that underflows is 0, and a NaN velocity stays one in every sum."""
+    starts = np.array([0, 3, 6], dtype=np.int64)
+    velocities = np.zeros((3, 6))
+    velocities[0] = [0.0, 1.0, 100.0, 0.0, 1.0, np.nan]
+    density = np.empty(6)
+    drift = np.empty((3, 6))
+    ones, cells = np.ones(6), np.ones(2)
+    score = np.arange(18.0).reshape(3, 6)
+    with xp.kernels.use_host_kernel_implementation(version):
+        DENSITY_PAIRS(starts, velocities, ones, cells, density)
+        DRIFT_PAIRS(
+            starts, starts, velocities, velocities, ones, ones, score, score,
+            0.0 * cells, 1, drift, drift,
+        )  # fmt: skip
+    near = 1.0 + np.exp(-1.0)
+    np.testing.assert_allclose(density[:3], [near, near, 1.0], rtol=1e-14)
+    assert np.all(np.isfinite(drift[:, :3]))
+    if version == "cpp":  # Pyccel's build assumes finite numbers
+        assert np.all(np.isnan(density[3:]))
+        assert np.all(np.isnan(drift[:, 3:]))

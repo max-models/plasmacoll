@@ -1,6 +1,7 @@
 """The regularised density of every marker at its own velocity, per cell.
 
-The Pyccel version (CPU) of the ``landau_density`` kernel;
+The Pyccel version (CPU) of the ``landau_density`` kernel, run where the C++ one
+(``landau_density_cpp.cpp``) cannot be built;
 ``landau_density_cuda.cu`` next to this file is the CUDA version (GPU) and
 ``landau_density_numpy.py`` runs this file as plain Python, all with the same
 arguments. :mod:`plasmacoll.landau` calls it.

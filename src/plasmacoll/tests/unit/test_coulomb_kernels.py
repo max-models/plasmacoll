@@ -1,4 +1,4 @@
-"""The Coulomb collision kernels: Pyccel against NumPy, and the CUDA arithmetic on the CPU.
+"""The Coulomb collision kernels: C++ and Pyccel against NumPy, and the CUDA arithmetic on the CPU.
 
 The NumPy versions run the Pyccel source as Python, so all versions must agree to
 round-off for the same random numbers. The CUDA versions are compiled as C++ and run
@@ -10,6 +10,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import cunumpy as xp
 import numpy as np
@@ -189,43 +190,49 @@ def _inter(case, method, implementation):
     return va, vb, order_a, order_b
 
 
+@pytest.mark.parametrize("version", ["cpp", "pyccel"])
 @pytest.mark.parametrize("method", [0, 1])
-def test_compiled_coulomb_kernels_match_numpy(method):
-    """The Pyccel and NumPy versions give the same velocities and permutations."""
+def test_compiled_coulomb_kernels_match_numpy(method, version):
+    """The compiled and NumPy versions give the same velocities and permutations."""
     case = _case(1)
+    for kernel in (INTRA, INTER):
+        host: Any = kernel.host_kernel
+        assert host.kernel.get(version) is not None
     for compiled, plain in zip(
-        _intra(case, method, "pyccel"), _intra(case, method, "numpy"), strict=True
+        _intra(case, method, version), _intra(case, method, "numpy"), strict=True
     ):
         np.testing.assert_allclose(compiled, plain, rtol=1e-13, atol=1e-13)
     for compiled, plain in zip(
-        _inter(case, method, "pyccel"), _inter(case, method, "numpy"), strict=True
+        _inter(case, method, version), _inter(case, method, "numpy"), strict=True
     ):
         np.testing.assert_allclose(compiled, plain, rtol=1e-13, atol=1e-13)
 
 
+@pytest.mark.parametrize("version", ["cpp", "pyccel"])
 @pytest.mark.parametrize("method", [0, 1])
-def test_coulomb_kernels_take_float32_markers(method):
+def test_coulomb_kernels_take_float32_markers(method, version):
     """float32 velocities and weights (the markers' precision): the float64 step, rounded to float32."""
     single = _single(_case(4))
     markers = {key: single[key].astype(float) for key in ("va", "vb", "wa", "wb")}
     double = {**single, **markers}
-    va, order = _intra(single, method, "pyccel")
-    expected, expected_order = _intra(double, method, "pyccel")
+    va, order = _intra(single, method, version)
+    expected, expected_order = _intra(double, method, version)
     assert va.dtype == np.float32
     np.testing.assert_allclose(va, expected, rtol=2e-6, atol=2e-6)
     assert np.array_equal(order, expected_order)
     for got, want in zip(
-        _inter(single, method, "pyccel"), _inter(double, method, "pyccel"), strict=True
+        _inter(single, method, version), _inter(double, method, version), strict=True
     ):
         assert got.dtype in (np.float32, np.int64)
         np.testing.assert_allclose(got, want, rtol=2e-6, atol=2e-6)
 
 
-def test_intra_kernel_permutes_each_cell_and_keeps_its_momentum():
+@pytest.mark.parametrize("version", ["cpp", "pyccel"])
+def test_intra_kernel_permutes_each_cell_and_keeps_its_momentum(version):
     """``order`` is a permutation within each cell; equal weights keep each cell's momentum."""
     case = _case(2)
     case["wa"] = np.ones_like(case["wa"])
-    velocities, order = _intra(case, 1, "pyccel")
+    velocities, order = _intra(case, 1, version)
     starts = case["start_a"]
     for cell in range(len(COUNTS_A)):
         part = slice(starts[cell], starts[cell + 1])

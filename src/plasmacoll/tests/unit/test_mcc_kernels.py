@@ -13,11 +13,14 @@ import pytest
 from cunumpy.kernel_testing import emulate_cuda_kernel, emulation_compiler
 
 from plasmacoll import CollisionProcess, CrossSection, MonteCarloCollisions
-from plasmacoll.background import NeutralBackground, Profile
+from plasmacoll.background import FunctionProfile, NeutralBackground, Profile
 from plasmacoll.kernels.max_squared_speed import kernel as MAX_SQUARED_SPEED
 from plasmacoll.kernels.mcc_collide import kernel as MCC_COLLIDE
 from plasmacoll.mcc import _geometric_candidates
 from plasmacoll.tests.unit._helpers import M_E, M_HE
+
+#: The density factors of two backgrounds without a profile.
+UNIFORM_GAS = np.empty((2, 0))
 
 
 def _operator(scattering: str, sharing: str) -> MonteCarloCollisions:
@@ -79,7 +82,7 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
         with xp.kernels.use_host_kernel_implementation(implementation):
             MCC_COLLIDE(
                 velocities[0], velocities[1], velocities[2], weights, candidates,
-                normals, uniforms, nu_max, dt, M_E, *plan.arguments,
+                normals, uniforms, UNIFORM_GAS, nu_max, dt, M_E, *plan.arguments,
                 counts, weight_sums, parents, electrons, ions, energy,
             )  # fmt: skip
         made = counts[-1]
@@ -101,7 +104,7 @@ def test_compiled_mcc_kernel_matches_numpy(scattering: str, sharing: str) -> Non
 
 
 def _run_versions(
-    mcc, start, weights, alive, candidates, normals, uniforms, nu_max, dt
+    mcc, start, weights, alive, candidates, normals, uniforms, factors, nu_max, dt
 ):
     """The step of the NumPy, the C++ and the emulated CUDA kernel, products by parent."""
     plan = mcc.kernel_plan("e")
@@ -121,6 +124,7 @@ def _run_versions(
             rows[0], rows[1], rows[2], weights, chosen,
             np.ascontiguousarray(normals[:, columns]),
             np.ascontiguousarray(uniforms[:, columns]),
+            np.ascontiguousarray(factors[:, columns]) if factors.size else factors,
             nu_max, dt, M_E, *plan.arguments,
             counts, weight_sums, parents, electrons, ions, energy,
         )  # fmt: skip
@@ -150,7 +154,8 @@ def _run_versions(
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("bound", [0.01, 0.7, 30.0])
-def test_the_versions_agree(dtype, bound: float) -> None:
+@pytest.mark.parametrize("profiled", [False, True])
+def test_the_versions_agree(dtype, bound: float, profiled: bool) -> None:
     """C++, NumPy and the emulated CUDA kernel, with dead, slow and too fast markers."""
     mcc = _operator("vahedi_surendra", "opal")
     rng = np.random.default_rng(8)
@@ -169,6 +174,7 @@ def test_the_versions_agree(dtype, bound: float) -> None:
         candidates.astype(np.int64),
         rng.standard_normal((6, num_candidates)),
         rng.random((6, num_candidates)),
+        rng.uniform(0.3, 1.0, (2, num_candidates)) if profiled else UNIFORM_GAS,
         nu_max,
         bound / nu_max,
     )
@@ -198,11 +204,15 @@ def test_max_squared_speed_kernel_matches_numpy(count) -> None:
     rows = rng.standard_normal((3, count))
     rows[:, count // 3] *= 10.0  # the fastest marker inside a chunk, not at its end
     values = []
-    for implementation in ("pyccel", "numpy"):
+    for implementation in ("cpp", "pyccel", "numpy"):
+        host: Any = MAX_SQUARED_SPEED.host_kernel
+        assert host.kernel.get(implementation) is not None
+        result = np.zeros(1)
         with xp.kernels.use_host_kernel_implementation(implementation):
-            values.append(MAX_SQUARED_SPEED(rows[0], rows[1], rows[2]))
+            MAX_SQUARED_SPEED(rows[0], rows[1], rows[2], result)
+        values.append(float(result[0]))
     expected = float(np.max(np.sum(rows**2, axis=0)))
-    assert values == pytest.approx([expected, expected], rel=1.0e-14)
+    assert values == pytest.approx([expected] * 3, rel=1.0e-14)
 
 
 def test_mcc_kernel_takes_float32_velocities() -> None:
@@ -237,7 +247,7 @@ def test_mcc_kernel_takes_float32_velocities() -> None:
         energy = np.zeros(1)
         MCC_COLLIDE(
             velocities[0], velocities[1], velocities[2], weights, candidates,
-            normals, uniforms, nu_max, dt, M_E, *plan.arguments,
+            normals, uniforms, UNIFORM_GAS, nu_max, dt, M_E, *plan.arguments,
             counts, weight_sums, parents, electrons, ions, energy,
         )  # fmt: skip
         made = counts[-1]
@@ -249,8 +259,11 @@ def test_mcc_kernel_takes_float32_velocities() -> None:
     np.testing.assert_allclose(single[2], double[2], rtol=1e-12)
     np.testing.assert_allclose(single[3], double[3], rtol=1e-6)
     np.testing.assert_array_equal(single[4], double[4])
-    MAX = MAX_SQUARED_SPEED(start[0], start[1], start[2])
-    assert MAX == pytest.approx(float(np.max(np.sum(start.astype(float) ** 2, axis=0))))
+    largest = np.zeros(1)
+    MAX_SQUARED_SPEED(start[0], start[1], start[2], largest)
+    assert largest[0] == pytest.approx(
+        float(np.max(np.sum(start.astype(float) ** 2, axis=0)))
+    )
 
 
 def test_geometric_candidates_are_bernoulli_draws() -> None:
@@ -277,7 +290,7 @@ def test_geometric_candidates_are_bernoulli_draws() -> None:
 
 
 def test_the_kernel_plan_leaves_the_other_cases_to_the_array_operations() -> None:
-    """Profiles, products the kernel does not make, and other kinds: no plan."""
+    """Products the kernel does not make and other kinds: no plan; profiles have one."""
     elastic = CrossSection([0.0, 100.0], [1.0e-20, 1.0e-20])
 
     class Step(Profile):
@@ -298,9 +311,11 @@ def test_the_kernel_plan_leaves_the_other_cases_to_the_array_operations() -> Non
     assert (
         plan(
             CollisionProcess("elastic", "gas", elastic),
-            NeutralBackground("gas", 1.0e20, 0.025, M_HE, profile=Step()),
+            NeutralBackground(
+                "gas", 1.0e20, 0.025, M_HE, profile=Step(), temperature_profile=Step()
+            ),
         )
-        is None
+        is not None
     )
     assert (
         plan(
@@ -336,3 +351,48 @@ def test_more_processes_than_the_cuda_kernel_holds(monkeypatch, num, expected) -
     result = mcc.collide("e", xp.zeros((100, 1)), velocities, xp.ones(100), 1.0e-6)
     assert bool(called) == expected
     assert (result.diagnostics.real_collisions > 0) != expected
+
+
+@pytest.mark.parametrize("use_kernel", [True, False])
+def test_profiles_give_the_local_rate_and_temperature(use_kernel: bool) -> None:
+    """Elastic collisions at rest in a gas: the rate and the energy of each half of the box.
+
+    The left half has a quarter of the density and the full temperature, the right half the
+    full density and a quarter of the temperature. A second background without profiles never
+    collides: the factors must go to the right one.
+    """
+    count = 400_000
+    gas = NeutralBackground(
+        "gas", 1.0e20, 1.0, M_HE,
+        profile=FunctionProfile(lambda x: xp.where(x[:, 0] < 0.5, 0.25, 1.0), 1.0),
+        temperature_profile=FunctionProfile(
+            lambda x: xp.where(x[:, 0] < 0.5, 1.0, 0.25), 1.0
+        ),
+    )  # fmt: skip
+    mcc = MonteCarloCollisions(
+        species_masses={"ion": M_HE},
+        backgrounds=[NeutralBackground("other", 1.0e20, 1.0, M_HE), gas],
+        processes={
+            "ion": [
+                CollisionProcess(
+                    "elastic", "other", CrossSection.constant(0.0), "none"
+                ),
+                CollisionProcess("backscatter", "gas", CrossSection.constant(1.0e-19)),
+            ]
+        },
+        seed=5,
+        use_kernel=use_kernel,
+        max_collision_probability=1.0,
+    )
+    assert (mcc.kernel_plan("ion") is not None) or not use_kernel
+    positions = xp.linspace(0.0, 1.0, count, endpoint=False)[:, None]
+    result = mcc.collide("ion", positions, xp.zeros((count, 3)), xp.ones(count), 2.0e-6)
+    # a marker at rest takes the velocity of its partner
+    speed2 = np.sum(xp.to_numpy(result.velocities) ** 2, axis=1).reshape(2, -1)
+    hits = np.count_nonzero(speed2, axis=1)
+    # the rate n <g>: a quarter of the density at twice the speed on the left
+    assert hits[0] / hits[1] == pytest.approx(0.5, rel=0.05)
+    assert hits.min() > 3000
+    # <g^2> of the partners that collide, with the rate as weight: 4 v_th^2
+    energy = speed2.sum(axis=1) / hits / (4.0 * gas.thermal_speed**2)
+    assert energy == pytest.approx([1.0, 0.25], rel=0.05)
