@@ -12,10 +12,15 @@
 #define __device__
 #define __forceinline__ inline
 #include <cmath>
+using std::atan;
 using std::cos;
+using std::expm1;
+using std::floor;
 using std::log;
+using std::pow;
 using std::sin;
 using std::sqrt;
+using std::tan;
 #endif
 
 #include "cunumpy/random.cuh"

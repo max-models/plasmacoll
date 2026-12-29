@@ -32,7 +32,8 @@ MPI ranks that share cells react only their own markers; with ``reduce`` in
 ``sqrt(W_a W_b / (w_a w_b))`` (global over local weights), as for the Coulomb collisions:
 the rates are exact when every rank holds the same share of both species in a cell.
 
-The arrays are processed on the host (NumPy); CuPy arrays are copied there and back.
+The candidates of a cell are drawn and tested by a compiled kernel
+(``plasmacoll.kernels.react_collide``), the cells in parallel; CuPy arrays stay on the GPU.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 import cunumpy as xp
 import numpy as np
@@ -51,15 +52,16 @@ from plasma_params.units import convert_units, unit_field
 from plasmacoll._profiling import PROFILE_TAGS
 from plasmacoll._types import Array
 from plasmacoll.constants import ELEMENTARY_CHARGE
-from plasmacoll.coulomb import CellMarkers, _rank_scale, _rng
+from plasmacoll.coulomb import CellMarkers, _rank_scale, _rng, _run
 from plasmacoll.cross_sections import CrossSection
-from plasmacoll.mcc import (
-    NewMarkers,
-    _ionization_velocities,
-    _scattered,
-    _secondary_fraction,
-    _unit,
+from plasmacoll.kernels.cell_extremes import kernel as _extremes_kernel
+from plasmacoll.kernels.react_collide import kernel as _react_kernel
+from plasmacoll.kernels.react_collide.react_collide_numpy import (
+    KINDS,
+    SCATTERING,
+    SHARING,
 )
+from plasmacoll.mcc import NewMarkers, draw_seed
 from plasmacoll.process import ENERGY_SHARING, SCATTERING_MODELS
 
 __all__ = [
@@ -86,6 +88,15 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
 #: The kinds that remove the weight ``w`` of species a, and of species b.
 _REMOVES_A = ("neutralization", "recombination", "detachment")
 _REMOVES_B = ("neutralization", "recombination", "ionization")
+#: Which of the three velocities that the kernel writes per event a product takes.
+_PARTS: dict[str, dict[str, int]] = {
+    "neutralization": {"a": 0, "b": 1},
+    "recombination": {"neutral": 1},
+    "detachment": {"electron": 2, "neutral": 0},
+    "ionization": {"electron": 2, "ion": 1},
+}
+#: The number of the draw that rounds the candidates of a cell, beyond those of the kernel.
+_ROUNDING = 2**62
 _SAFETY = 1.02
 _BOUND_SAMPLES = 2048
 
@@ -278,42 +289,93 @@ class ReactionResult:
         return int(np.sum(xp.to_numpy(self.counts)))
 
 
-@dataclass
-class _Side:
-    """The host copy of one species' markers: velocities, weights, cells and mass."""
+class _Extremes(NamedTuple):
+    """The mean velocity, the farthest marker from it and the largest weight per cell."""
 
-    v: np.ndarray
-    w: np.ndarray
-    keys: np.ndarray
-    start: np.ndarray
-    mass: float
+    mean: Array
+    spread: Array
+    weight_max: Array
 
-    @staticmethod
-    def of(cells: CellMarkers) -> _Side:
-        return _Side(
-            v=np.array(xp.to_numpy(cells.velocities), dtype=float),
-            w=np.array(xp.to_numpy(cells.weights), dtype=float),
-            keys=np.asarray(xp.to_numpy(cells.keys), dtype=np.int64),
-            start=np.asarray(xp.to_numpy(cells.cell_start), dtype=np.int64),
-            mass=float(cells.mass),
-        )
+
+def _extremes(cells: CellMarkers) -> _Extremes:
+    """Return the extremes of the cells; raise for markers that are not valid."""
+    num_cells = cells.num_cells
+    found = _Extremes(
+        xp.zeros((3, num_cells)), xp.zeros(num_cells), xp.zeros(num_cells)
+    )
+    invalid = xp.zeros(num_cells, dtype=xp.int64)
+    if num_cells == 0 or cells.weights.shape[0] == 0:
+        return found
+    outputs = [*found, invalid]
+    _run(
+        _extremes_kernel,
+        outputs,
+        cells.cell_start,
+        cells.velocities,
+        cells.weights,
+        *outputs,
+    )
+    if xp.any(invalid == 1):
+        raise ValueError("velocities and weights must be finite")
+    if xp.any(invalid == 2):
+        raise ValueError("weights must be >= 0")
+    return found
+
+
+class _Law(NamedTuple):
+    """The arguments of the ``react_collide`` kernel for one reaction."""
+
+    kind: int
+    scattering: int
+    sharing: int
+    constants: list[float]
 
 
 def _energy_mass(reaction: Reaction, mass_a: float, reduced: float) -> float:
     return mass_a if reaction.energy_frame == "lab" else reduced
 
 
-def _sigma_g(reaction: Reaction, speed: np.ndarray, energy_mass: float) -> np.ndarray:
-    energy = 0.5 * energy_mass * speed**2 / ELEMENTARY_CHARGE
-    sigma = np.asarray(
-        xp.to_numpy(reaction.cross_section(xp.asarray(energy))), dtype=float
+def _law(
+    reaction: Reaction, mass_a: float, mass_b: float, masses: Mapping[str, float]
+) -> _Law:
+    """Return the codes and the constants of ``reaction`` (``react_collide_numpy.py``)."""
+    kind = reaction.kind
+    if kind == "ionization":
+        kind = "electron_ionization" if reaction.electron_impact else "ion_ionization"
+    products = {
+        _PARTS[reaction.kind][role]: masses[species]
+        for role, species in reaction.products.items()
+    }
+    if reaction.kind in ("elastic", "charge_transfer"):
+        products = {0: mass_a, 1: mass_b}
+    elif reaction.kind == "ionization":
+        products[0] = mass_a
+    constants = [
+        mass_a,
+        mass_b,
+        _energy_mass(reaction, mass_a, mass_a * mass_b / (mass_a + mass_b)),
+        float(reaction.cross_section.threshold),
+        reaction.loss * ELEMENTARY_CHARGE,
+        reaction.energy_release * ELEMENTARY_CHARGE,
+        float(reaction.sharing_energy or 0.0) * ELEMENTARY_CHARGE,
+        masses[reaction.products["a"]] if "a" in reaction.products else mass_a,
+        masses[reaction.products["b"]] if "b" in reaction.products else mass_b,
+        *(products.get(part, 0.0) for part in range(3)),
+    ]
+    return _Law(
+        KINDS[kind],
+        SCATTERING[reaction.scattering],
+        SHARING[reaction.energy_sharing],
+        constants,
     )
-    return sigma * speed
 
 
-def _bound_table(
-    reaction: Reaction, energy_mass: float
-) -> tuple[np.ndarray, np.ndarray]:
+def _sigma_g(reaction: Reaction, speed: Array, energy_mass: float) -> Array:
+    energy = 0.5 * energy_mass * speed**2 / ELEMENTARY_CHARGE
+    return reaction.cross_section(energy) * speed
+
+
+def _bound_table(reaction: Reaction, energy_mass: float) -> tuple[Array, Array]:
     """The running maximum of ``sigma g`` over the speeds of the table and a log grid."""
     table = np.asarray(xp.to_numpy(reaction.cross_section.energy), dtype=float)
     points = np.concatenate([table, [reaction.cross_section.threshold * (1 + 1e-12)]])
@@ -323,261 +385,22 @@ def _bound_table(
     grid = np.unique(
         np.concatenate([np.geomspace(top * 1e-8, top, _BOUND_SAMPLES), speeds])
     )
-    return grid, np.maximum.accumulate(_sigma_g(reaction, grid, energy_mass))
+    sigma_g = xp.to_numpy(_sigma_g(reaction, xp.asarray(grid), energy_mass))
+    return xp.asarray(grid), xp.asarray(np.maximum.accumulate(sigma_g))
 
 
 def _bound(
     reaction: Reaction,
-    table: tuple[np.ndarray, np.ndarray],
-    limit: np.ndarray,
+    table: tuple[Array, Array],
+    limit: Array,
     energy_mass: float,
-) -> np.ndarray:
+) -> Array:
     """``(sigma g)_max`` for relative speeds up to ``limit``, per cell."""
     speeds, running = table
-    index = np.searchsorted(speeds, limit, side="right") - 1
-    tabulated = np.where(index >= 0, running[np.clip(index, 0, None)], 0.0)
+    index = xp.searchsorted(speeds, limit, side="right") - 1
+    tabulated = xp.where(index >= 0, running[xp.clip(index, 0, None)], 0.0)
     direct = _sigma_g(reaction, limit, energy_mass)
-    return _SAFETY * np.maximum(tabulated, direct)
-
-
-def _spread(
-    velocities: np.ndarray, keys: np.ndarray, num_cells: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """The largest distance of a marker from its cell's mean velocity, and the means."""
-    counts = np.bincount(keys, minlength=num_cells)
-    safe = np.where(counts > 0, counts, 1)
-    mean = np.stack(
-        [np.bincount(keys, weights=v, minlength=num_cells) / safe for v in velocities]
-    )
-    distance = np.sqrt(np.sum((velocities - mean[:, keys]) ** 2, axis=0))
-    spread = np.zeros(num_cells)
-    np.maximum.at(spread, keys, distance)
-    return spread, mean
-
-
-def _isotropic(rng: Any, num: int) -> np.ndarray:
-    cos = 2.0 * np.asarray(xp.to_numpy(rng.random(num))) - 1.0
-    phi = 2.0 * np.pi * np.asarray(xp.to_numpy(rng.random(num)))
-    sin = np.sqrt(np.clip(1.0 - cos**2, 0.0, None))
-    return np.stack([sin * np.cos(phi), sin * np.sin(phi), cos])
-
-
-def _directions(
-    reaction: Reaction, rng: Any, energy: np.ndarray, g: np.ndarray, speed: np.ndarray
-) -> np.ndarray:
-    """Unit vectors ``(3, N)`` of the ``scattering`` model about ``g`` at ``energy`` (J)."""
-    incident = _unit(xp.asarray(g.T), xp.asarray(speed))
-    scattered = _scattered(
-        rng, reaction.scattering, xp.asarray(energy / ELEMENTARY_CHARGE), incident
-    )
-    return np.asarray(xp.to_numpy(scattered), dtype=float).T
-
-
-def _available(
-    reaction: Reaction, speed: np.ndarray, mass_a: float, reduced: float
-) -> np.ndarray:
-    """The energy (J) a detachment or ionization can spend: the relative, or ``a``'s."""
-    mass = mass_a if reaction.electron_impact else reduced
-    return 0.5 * mass * speed**2
-
-
-def _uniform(rng: Any, num: int) -> np.ndarray:
-    return np.asarray(xp.to_numpy(rng.random(num)), dtype=float)
-
-
-def _all_pairs(
-    a: _Side, b: _Side, same: bool, cells: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Every pair of the given cells: rows of ``a`` and of ``b``, once each."""
-    firsts, seconds = [], []
-    for cell in cells:
-        rows_a = np.arange(int(a.start[cell]), int(a.start[cell + 1]))
-        rows_b = np.arange(int(b.start[cell]), int(b.start[cell + 1]))
-        grid_a, grid_b = np.meshgrid(rows_a, rows_b, indexing="ij")
-        keep = grid_a < grid_b if same else np.ones(grid_a.shape, dtype=bool)
-        firsts.append(grid_a[keep])
-        seconds.append(grid_b[keep])
-    return np.concatenate(firsts), np.concatenate(seconds)
-
-
-def _candidates(
-    a: _Side,
-    b: _Side,
-    same: bool,
-    expected: np.ndarray,
-    rng: Any,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Draw the candidate pairs of every cell: rows of ``a`` and of ``b``."""
-    count = np.floor(expected).astype(np.int64)
-    count += (_uniform(rng, count.size) < expected - count).astype(np.int64)
-    cells = np.repeat(np.arange(count.size), count)
-    if cells.size == 0:
-        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
-    num_a = a.start[1:] - a.start[:-1]
-    num_b = b.start[1:] - b.start[:-1]
-    first = a.start[cells] + np.floor(_uniform(rng, cells.size) * num_a[cells]).astype(
-        np.int64
-    )
-    if same:
-        # the second marker among the other N - 1 of the cell
-        offset = np.floor(_uniform(rng, cells.size) * (num_a[cells] - 1)).astype(
-            np.int64
-        )
-        second = a.start[cells] + offset
-        second = np.where(second >= first, second + 1, second)
-    else:
-        second = b.start[cells] + np.floor(
-            _uniform(rng, cells.size) * num_b[cells]
-        ).astype(np.int64)
-    return first, second
-
-
-def _rounds(first: np.ndarray, second: np.ndarray, same: bool) -> list[np.ndarray]:
-    """Group the events into rounds in which no marker appears twice.
-
-    Every marker takes its events in their order: an event goes into the round after
-    the last one that holds either of its markers.
-    """
-    offset = 0 if same or first.size == 0 else int(np.max(first)) + 1
-    last: dict[int, int] = {}
-    rounds = np.empty(first.size, dtype=np.int64)
-    for k, (i, j) in enumerate(
-        zip(first.tolist(), (second + offset).tolist(), strict=True)
-    ):
-        r = max(last.get(i, -1), last.get(j, -1)) + 1
-        rounds[k] = last[i] = last[j] = r
-    order = np.argsort(rounds, kind="stable")
-    top = int(np.max(rounds)) if rounds.size else -1
-    bounds = np.searchsorted(rounds[order], np.arange(top + 2))
-    return [order[bounds[r] : bounds[r + 1]] for r in range(bounds.size - 1)]
-
-
-def _kinetic(mass: float, weights: np.ndarray, velocities: np.ndarray) -> float:
-    return 0.5 * mass * float(np.sum(weights * np.sum(velocities**2, axis=0)))
-
-
-def _apply(
-    reaction: Reaction,
-    ha: _Side,
-    hb: _Side,
-    i: np.ndarray,
-    j: np.ndarray,
-    weight: np.ndarray,
-    pos_a: np.ndarray,
-    pos_b: np.ndarray,
-    masses: Mapping[str, float],
-    created: dict[str, list[NewMarkers]],
-    rng: Any,
-) -> None:
-    """Apply one round of events (no marker twice) to the host arrays."""
-    name_a, name_b = reaction.species
-    mass_a, mass_b = ha.mass, hb.mass
-    total = mass_a + mass_b
-    va, vb = ha.v[:, i].copy(), hb.v[:, j].copy()
-    centre = (mass_a * va + mass_b * vb) / total
-    g = va - vb
-    speed = np.sqrt(np.sum(g**2, axis=0))
-    reduced = mass_a * mass_b / total
-    num = i.size
-
-    def add(species: str, positions: np.ndarray, velocities: np.ndarray) -> None:
-        created.setdefault(species, []).append(
-            NewMarkers(positions.copy(), velocities.T.copy(), weight.copy())
-        )
-
-    def change(side: _Side, rows: np.ndarray, name: str, pos, new) -> None:
-        """Give the weight ``w`` of the markers ``rows`` the velocities ``new``."""
-        whole = side.w[rows] <= weight
-        side.v[:, rows[whole]] = new[:, whole]
-        split = ~whole
-        if np.any(split):
-            side.w[rows[split]] -= weight[split]
-            created.setdefault(name, []).append(
-                NewMarkers(
-                    pos[rows[split]].copy(),
-                    new[:, split].T.copy(),
-                    weight[split].copy(),
-                )
-            )
-
-    def take(side: _Side, rows: np.ndarray) -> None:
-        side.w[rows] = np.where(side.w[rows] <= weight, 0.0, side.w[rows] - weight)
-
-    kind = reaction.kind
-    if kind in ("elastic", "charge_transfer"):
-        if kind == "elastic":
-            energy = 0.5 * _energy_mass(reaction, mass_a, reduced) * speed**2
-            g_new = speed * _directions(reaction, rng, energy, g, speed)
-        else:
-            g_new = -g
-        change(ha, i, name_a, pos_a, centre + (mass_b / total) * g_new)
-        change(hb, j, name_b, pos_b, centre - (mass_a / total) * g_new)
-        return
-    products = reaction.products
-    if kind == "neutralization":
-        if reaction.energy_release == 0.0:
-            if "a" in products:
-                add(products["a"], pos_a[i], va)
-            if "b" in products:
-                add(products["b"], pos_b[j], vb)
-        else:
-            m1 = masses[products["a"]] if "a" in products else mass_a
-            m2 = masses[products["b"]] if "b" in products else mass_b
-            energy = (
-                0.5 * reduced * speed**2 + reaction.energy_release * ELEMENTARY_CHARGE
-            )
-            relative = np.sqrt(2.0 * energy * (m1 + m2) / (m1 * m2))
-            direction = _isotropic(rng, num) * relative
-            if "a" in products:
-                add(products["a"], pos_a[i], centre + (m2 / (m1 + m2)) * direction)
-            if "b" in products:
-                add(products["b"], pos_b[j], centre - (m1 / (m1 + m2)) * direction)
-    elif kind == "recombination":
-        if "neutral" in products:
-            add(products["neutral"], pos_b[j], vb)
-    elif kind == "detachment":
-        residual = np.clip(
-            0.5 * reduced * speed**2 - reaction.loss * ELEMENTARY_CHARGE, 0.0, None
-        )
-        electron_mass = masses[products["electron"]]
-        electron_speed = np.sqrt(2.0 * residual / electron_mass)
-        add(
-            products["electron"],
-            pos_a[i],
-            centre + electron_speed * _isotropic(rng, num),
-        )
-        if "neutral" in products:
-            add(products["neutral"], pos_a[i], va)
-    else:  # ionization of the neutral marker b by a
-        incident_direction = _unit(xp.asarray(g.T), xp.asarray(speed))
-        incident, ion, electron = (
-            np.asarray(xp.to_numpy(x), dtype=float).T
-            for x in _ionization_velocities(
-                rng,
-                electron_impact=reaction.electron_impact,
-                mass=mass_a,
-                neutral_mass=mass_b,
-                electron_mass=masses[products["electron"]],
-                speed=xp.asarray(speed),
-                loss=reaction.loss * ELEMENTARY_CHARGE,
-                center_of_mass=xp.asarray(centre.T),
-                incident_direction=incident_direction,
-                neutral_velocities=xp.asarray(vb.T),
-                fraction=lambda residual: _secondary_fraction(
-                    rng, reaction.energy_sharing, reaction.sharing_energy, residual
-                ),
-                directions=lambda energy_ev: _scattered(
-                    rng, reaction.scattering, energy_ev, incident_direction
-                ),
-            )
-        )
-        change(ha, i, name_a, pos_a, incident)
-        add(products["ion"], pos_b[j], ion)
-        add(products["electron"], pos_b[j], electron)
-    if kind in _REMOVES_A:
-        take(ha, i)
-    if kind in _REMOVES_B:
-        take(hb, j)
+    return _SAFETY * xp.maximum(tabulated, direct)
 
 
 @method(
@@ -650,128 +473,117 @@ def react(
     for product in reaction.products.values():
         if product not in masses:
             raise ValueError(f"No mass given for product {product!r}")
-    rng = _rng(rng)
+    seed = draw_seed(_rng(rng))
     num_cells = a.num_cells
-    name_a, name_b = reaction.species
-    ha = _Side.of(a)
-    hb = ha if same else _Side.of(b)
-    for side in (ha, hb):
-        if not (np.all(np.isfinite(side.v)) and np.all(np.isfinite(side.w))):
-            raise ValueError("velocities and weights must be finite")
-        if np.any(side.w < 0.0):
-            raise ValueError("weights must be >= 0")
-    if positions is None:
-        pos_a, pos_b = np.zeros((ha.w.size, 1)), np.zeros((hb.w.size, 1))
-    else:
-        pos_a, pos_b = (np.asarray(xp.to_numpy(p), dtype=float) for p in positions)
-    mass_a, mass_b = ha.mass, hb.mass
-    reduced = mass_a * mass_b / (mass_a + mass_b)
-    energy_mass = _energy_mass(reaction, mass_a, reduced)
     result = ReactionResult(counts=xp.zeros(num_cells, dtype=xp.int64))
-
-    num_a = ha.start[1:] - ha.start[:-1]
-    num_b = hb.start[1:] - hb.start[:-1]
-    pairs = num_a * (num_a - 1) / 2.0 if same else num_a * num_b.astype(float)
-    if ha.w.size == 0 or hb.w.size == 0 or not np.any(pairs > 0):
+    extremes_a = _extremes(a)
+    extremes_b = extremes_a if same else _extremes(b)
+    num_a = a.cell_start[1:] - a.cell_start[:-1]
+    num_b = b.cell_start[1:] - b.cell_start[:-1]
+    pairs = num_a * (num_a - 1) // 2 if same else num_a * num_b
+    if num_cells == 0 or int(xp.max(pairs)) == 0:
         return result
-    spread_a, mean_a = _spread(ha.v, ha.keys, num_cells)
-    spread_b, mean_b = _spread(hb.v, hb.keys, num_cells)
-    limit = spread_a + spread_b + np.sqrt(np.sum((mean_a - mean_b) ** 2, axis=0))
+    law = _law(reaction, float(a.mass), float(b.mass), masses)
+    energy_mass = law.constants[2]
+    limit = extremes_a.spread + extremes_b.spread
+    limit = limit + xp.sqrt(xp.sum((extremes_a.mean - extremes_b.mean) ** 2, axis=0))
     sigma_g_max = _bound(
         reaction, _bound_table(reaction, energy_mass), limit, energy_mass
     )
-    weight_max = np.zeros(num_cells)
-    np.maximum.at(weight_max, ha.keys, ha.w)
-    np.maximum.at(weight_max, hb.keys, hb.w)
-    scale = np.asarray(
-        xp.to_numpy(
-            xp.asarray(dt / xp.asarray(cell_volume, dtype=float) * _rank_scale(a, b))
-        ),
-        dtype=float,
-    ) * np.ones(num_cells)
+    weight_max = xp.maximum(extremes_a.weight_max, extremes_b.weight_max)
+    scale = dt / xp.asarray(cell_volume, dtype=float) * _rank_scale(a, b)
     expected = pairs * weight_max * sigma_g_max * scale
-    # more candidates than pairs would test some pairs twice: capped, and counted
-    excess = expected > pairs
-    result.bound_violations = int(np.count_nonzero(excess))
-    expected = np.where(excess, 0.0, expected)
-    first, second = _candidates(ha, hb, same, expected, rng)
-    if np.any(excess):
-        # every pair of a capped cell once, in a random order
-        all_first, all_second = _all_pairs(ha, hb, same, np.flatnonzero(excess))
-        first = np.concatenate([first, all_first])
-        second = np.concatenate([second, all_second])
-        order = np.argsort(_uniform(rng, first.size), kind="stable")
-        first, second = first[order], second[order]
-    if first.size == 0:
+    # more candidates than pairs would test some pairs twice: every pair of such a cell
+    # once in a random order, and counted
+    every_pair = expected > pairs
+    candidates = xp.floor(xp.where(every_pair, 0.0, expected)).astype(xp.int64)
+    rounding = xp.rng.philox_uniform(seed, xp.arange(num_cells), _ROUNDING)
+    candidates += rounding < expected - candidates
+    candidates = xp.where(every_pair, pairs, candidates)
+    offsets = xp.zeros(num_cells + 1, dtype=xp.int64)
+    offsets[1:] = xp.cumsum(candidates)
+    slots = int(offsets[-1])
+    if slots == 0:
         return result
-
-    uniforms = _uniform(rng, first.size)
-    weights_before = (ha.w.copy(), hb.w.copy())
-    before = _kinetic(mass_a, ha.w, ha.v) + (
-        0.0 if same else _kinetic(mass_b, hb.w, hb.v)
+    violations, below = (xp.zeros(num_cells, dtype=xp.int64) for _ in range(2))
+    energy_change = xp.zeros(num_cells)
+    event_a, event_b, split = (xp.empty(slots, dtype=xp.int64) for _ in range(3))
+    weight, new = xp.empty(slots), xp.empty((9, slots))
+    before = [cells.weights.copy() for cells in ((a,) if same else (a, b))]
+    outputs = [
+        *(a.velocities, a.weights, b.velocities, b.weights),
+        *(result.counts, violations, below, energy_change),
+        *(event_a, event_b, split, weight, new),
+    ]
+    _run(
+        _react_kernel,
+        outputs,
+        offsets,
+        every_pair.astype(xp.int64),
+        a.cell_start,
+        b.cell_start,
+        a.velocities,
+        b.velocities,
+        a.weights,
+        b.weights,
+        sigma_g_max,
+        weight_max,
+        xp.asarray(reaction.cross_section.energy, dtype=float),
+        xp.asarray(reaction.cross_section.sigma, dtype=float),
+        seed,
+        law.kind,
+        law.scattering,
+        law.sharing,
+        int(same),
+        xp.asarray(law.constants),
+        *outputs[4:],
     )
-    counts = np.zeros(num_cells, dtype=np.int64)
-    created: dict[str, list[NewMarkers]] = {}
-    # the candidates of a round share no marker; each is tested with the state the
-    # earlier rounds left
-    for candidates in _rounds(first, second, same):
-        i, j = first[candidates], second[candidates]
-        relative = ha.v[:, i] - hb.v[:, j]
-        speed = np.sqrt(np.sum(relative**2, axis=0))
-        cell = ha.keys[i]
-        sigma_g = _sigma_g(reaction, speed, energy_mass)
-        ratio = np.where(sigma_g_max[cell] > 0.0, sigma_g / sigma_g_max[cell], 0.0)
-        result.bound_violations += int(np.count_nonzero(ratio > 1.0 + 1e-9))
-        heavier = np.maximum(ha.w[i], hb.w[j])
-        weight = np.minimum(ha.w[i], hb.w[j])
-        accept = (uniforms[candidates] * weight_max[cell] < ratio * heavier) & (
-            weight > 0.0
+    result.bound_violations = int(xp.sum(violations) + xp.sum(every_pair))
+    result.below_threshold = int(xp.sum(below))
+    result.energy_change = float(xp.sum(energy_change))
+    if positions is None:
+        positions = (
+            xp.zeros((a.weights.shape[0], 1)),
+            xp.zeros((b.weights.shape[0], 1)),
         )
-        if reaction.loss > 0.0:
-            # a cross section non-zero below its threshold: no event, counted
-            forbidden = (
-                _available(reaction, speed, mass_a, reduced)
-                < reaction.loss * ELEMENTARY_CHARGE
-            )
-            result.below_threshold += int(np.count_nonzero(accept & forbidden))
-            accept &= ~forbidden
-        i, j, weight = i[accept], j[accept], weight[accept]
-        if i.size == 0:
-            continue
-        np.add.at(counts, ha.keys[i], 1)
-        _apply(reaction, ha, hb, i, j, weight, pos_a, pos_b, masses, created, rng)
+    pos_a, pos_b = (xp.asarray(p, dtype=float) for p in positions)
+    events = xp.where(event_a >= 0)[0]
+    rows = (event_a[events], event_b[events])
+    weight, split, new = weight[events], split[events], new[:, events]
 
-    after = _kinetic(mass_a, ha.w, ha.v) + (
-        0.0 if same else _kinetic(mass_b, hb.w, hb.v)
-    )
-    for species, batches in created.items():
-        mass = masses.get(species) or (mass_a if species == name_a else mass_b)
-        after += sum(_kinetic(mass, x.weights, x.velocities.T) for x in batches)
-    result.energy_change = after - before
-    for data, cells, name, pos, start in (
-        (ha, a, name_a, pos_a, weights_before[0]),
-        (hb, b, name_b, pos_b, weights_before[1]),
+    def add(species: str, part: int, at: Array, rows: Array, which: Any = None) -> None:
+        """Keep the markers of velocity ``part`` of the events, those ``which`` if given."""
+        velocities, weights = new[3 * part : 3 * part + 3].T, weight
+        if which is not None:
+            which = xp.where(which)[0]
+            rows, velocities, weights = rows[which], velocities[which], weights[which]
+        if rows.shape[0]:
+            result.created.setdefault(species, []).append(
+                NewMarkers(at[rows], xp.ascontiguousarray(velocities), weights.copy())
+            )
+
+    name_a, name_b = reaction.species
+    if reaction.kind in ("elastic", "charge_transfer", "ionization"):
+        add(name_a, 0, pos_a, rows[0], split % 2 == 1)
+    if reaction.kind in ("elastic", "charge_transfer"):
+        add(name_b, 1, pos_b, rows[1], split >= 2)
+    for role, species in reaction.products.items():
+        part = _PARTS[reaction.kind][role]
+        beside_a = role == "a" or reaction.kind == "detachment"
+        add(species, part, *((pos_a, rows[0]) if beside_a else (pos_b, rows[1])))
+    for name, cells, pos, start, kinds in zip(
+        reaction.species,
+        (a, b),
+        (pos_a, pos_b),
+        before,
+        (_REMOVES_A, _REMOVES_B),
+        strict=False,
     ):
-        cells.velocities[...] = xp.asarray(data.v)
-        cells.weights[...] = xp.asarray(data.w)
-        rows = np.flatnonzero((start > 0.0) & (data.w <= 0.0))
-        if rows.size:
+        if reaction.kind not in kinds:
+            continue
+        gone = xp.where((start > 0.0) & (cells.weights <= 0.0))[0]
+        if gone.shape[0]:
             result.removed[name] = NewMarkers(
-                xp.asarray(pos[rows]),
-                xp.asarray(data.v[:, rows].T),
-                xp.asarray(start[rows]),
-                xp.asarray(rows),
+                pos[gone], cells.velocities[:, gone].T, start[gone], gone
             )
-        if same:
-            break
-    result.counts = xp.asarray(counts)
-    result.created = {
-        species: [
-            NewMarkers(
-                xp.asarray(x.positions), xp.asarray(x.velocities), xp.asarray(x.weights)
-            )
-            for x in batches
-        ]
-        for species, batches in created.items()
-    }
     return result
