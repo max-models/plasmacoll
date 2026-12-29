@@ -52,7 +52,7 @@ References:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -272,11 +272,23 @@ def _whole_rows(array: Array) -> Array:
     return np.lib.stride_tricks.as_strided(array, (array.shape[0], length))
 
 
+def _each_once(convert: Callable[[Any], Any], args: Sequence[Any]) -> list[Any]:
+    """Return ``convert`` of every array of ``args``, one result for an array given twice."""
+    done: dict[int, Any] = {}
+    for arg in args:
+        if hasattr(arg, "shape") and id(arg) not in done:
+            done[id(arg)] = convert(arg)
+    return [done.get(id(arg), arg) if hasattr(arg, "shape") else arg for arg in args]
+
+
 def _run(kernel: Any, outputs: list[Array], *args: Any) -> None:
-    """Call a kernel on ``args``, copying back the ``outputs`` it got as copies."""
+    """Call a kernel on ``args``, copying back the ``outputs`` it got as copies.
+
+    An array given twice (one species in both roles) stays one array for the kernel.
+    """
     if _fake_cupy() and not isinstance(outputs[0], np.ndarray):
         # cunumpy's test double of CuPy runs no CUDA kernels: the host version
-        on_host = [xp.to_numpy(arg) if hasattr(arg, "shape") else arg for arg in args]
+        on_host = _each_once(xp.to_numpy, args)
         written = [any(arg is out for out in outputs) for arg in args]
         _run(
             kernel,
@@ -288,12 +300,13 @@ def _run(kernel: Any, outputs: list[Array], *args: Any) -> None:
                 original[...] = xp.asarray(used)
         return
     convert = partial(xp.kernels.as_kernel_array, like=outputs[0], strided=True)
-    converted = [_whole_rows(arg) if hasattr(arg, "shape") else arg for arg in args]
-    given = [convert(arg) if hasattr(arg, "shape") else arg for arg in converted]
-    given = [
-        np.ascontiguousarray(arg) if isinstance(arg, np.ndarray) else arg
-        for arg in given
-    ]
+
+    def contiguous(view: Array) -> Array:
+        used = convert(view)
+        return np.ascontiguousarray(used) if isinstance(used, np.ndarray) else used
+
+    converted = _each_once(_whole_rows, args)
+    given = _each_once(contiguous, converted)
     kernel(*given)
     for original, view, used in zip(args, converted, given, strict=True):
         if any(original is out for out in outputs) and used is not view:

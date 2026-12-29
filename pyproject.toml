@@ -85,6 +85,7 @@ per-file-ignores."*.ipynb" = [ "D" ]
 per-file-ignores."src/plasmacoll/kernels/*/*_pyccel.py" = [ "D", "F722", "F821", "UP" ]
 per-file-ignores."src/plasmacoll/kernels/cell_extremes/cell_extremes_numpy.py" = [ "D", "F722", "F821", "UP" ]
 per-file-ignores."src/plasmacoll/kernels/cell_sums/cell_sums_numpy.py" = [ "D", "F722", "F821", "UP" ]
+per-file-ignores."src/plasmacoll/kernels/landau_step/landau_step_numpy.py" = [ "D", "F722", "F821", "UP" ]
 per-file-ignores."src/plasmacoll/kernels/mcc_collide/mcc_collide_numpy.py" = [ "D", "F722", "F821", "UP" ]
 per-file-ignores."src/plasmacoll/kernels/react_collide/react_collide_numpy.py" = [ "D", "F722", "F821", "UP" ]
 
@@ -97,6 +98,7 @@ exclude = [
   "src/plasmacoll/kernels/*/*_pyccel.py",
   "src/plasmacoll/kernels/cell_extremes/cell_extremes_numpy.py",
   "src/plasmacoll/kernels/cell_sums/cell_sums_numpy.py",
+  "src/plasmacoll/kernels/landau_step/landau_step_numpy.py",
   "src/plasmacoll/kernels/mcc_collide/mcc_collide_numpy.py",
   "src/plasmacoll/kernels/react_collide/react_collide_numpy.py",
 ]
@@ -134,6 +136,7 @@ exclude = [
   "src/plasmacoll/kernels/*/*_pyccel.py",
   "src/plasmacoll/kernels/cell_extremes/cell_extremes_numpy.py",
   "src/plasmacoll/kernels/cell_sums/cell_sums_numpy.py",
+  "src/plasmacoll/kernels/landau_step/landau_step_numpy.py",
   "src/plasmacoll/kernels/mcc_collide/mcc_collide_numpy.py",
   "src/plasmacoll/kernels/react_collide/react_collide_numpy.py",
 ]
