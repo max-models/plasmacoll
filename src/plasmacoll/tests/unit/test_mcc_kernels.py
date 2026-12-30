@@ -83,6 +83,7 @@ class _Step:
                 device.instantiate(Real=start.dtype.type),
                 *arguments,
                 alive.view(np.int8),
+                plan.product_mass,
                 n_threads=size,
             )
         else:
@@ -91,6 +92,12 @@ class _Step:
             with xp.kernels.use_host_kernel_implementation(name):
                 MCC_COLLIDE(*arguments)
         made = self.counts[num + 2]
+        if name != "cuda" and made:
+            # the CUDA version counts the energy of the products as well
+            squares = (velocities[:, :made].reshape(3, 3, made) ** 2).sum(axis=1)
+            moving = plan.product_mass[codes[:made] % num].T
+            carried = np.where(moving > 0.0, moving * squares, 0.0).sum(axis=0)
+            self.energy += 0.5 * np.sum(weights[markers[:made]] * carried)
         order = np.argsort(markers[:made])
         self.start = start
         self.velocities = flat.reshape(-1, 3).T if stride == 3 else flat

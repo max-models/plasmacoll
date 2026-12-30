@@ -198,6 +198,88 @@ print("DEFERRED_MCC_OK")
     assert "DEFERRED_MCC_OK" in result.stdout
 
 
+@pytest.mark.skipif(
+    emulation_compiler() is None, reason="no C++ compiler for emulation"
+)
+@pytest.mark.parametrize("boost", [1.0, 3.0])
+def test_the_products_on_the_device_are_those_of_the_host(boost: float) -> None:
+    """The same events, sorted by process and marker, with their energy; seeds alike."""
+    from cunumpy.kernel_testing import run_in_fake_cupy_subprocess
+
+    code = f"""
+import cunumpy as xp
+import numpy as np
+from cunumpy.kernel_testing import emulated_launches
+
+from plasmacoll import CollisionProcess, MonteCarloCollisions, NeutralBackground
+from plasmacoll.tests.unit._helpers import M_E, M_HE, constant
+import plasmacoll.mcc as mcc_module
+
+mcc_module._fake_cupy = lambda: False
+rng = np.random.default_rng(4)
+num = 800
+start = rng.standard_normal((num, 3)) * 3.0e6
+where, weight = rng.random((num, 2)), rng.random(num) + 0.5
+alive = rng.random(num) < 0.9
+
+
+def collide(backend, deferred=False):
+    xp.set_backend(backend)
+    mcc = MonteCarloCollisions(
+        species_masses={{"e": M_E, "ion": M_HE, "minus": M_HE}},
+        backgrounds=[NeutralBackground("gas", 1.0e20, 0.025, M_HE)],
+        processes={{"e": [
+            CollisionProcess("elastic", "gas", constant(1.0e-18)),
+            CollisionProcess("ionization", "gas", constant(1.0e-18), energy_loss=9.0,
+                             products={{"electron": "e", "ion": "ion"}}, boost={boost}),
+            CollisionProcess("attachment", "gas", constant(5.0e-19),
+                             products={{"negative_ion": "minus"}}),
+        ]}},
+        seed=3,
+    )
+    if backend == "cupy":
+        mcc.kernel_plan("e").device_arguments()
+    arrays = [xp.asarray(a) for a in (where, start, weight)]
+    with emulated_launches():
+        return mcc.collide(
+            "e", *arrays, 1.0e-9, alive=xp.asarray(alive), deferred=deferred
+        )
+
+
+for deferred in (False, True):
+    got = collide("cupy", deferred)
+    assert xp.is_gpu(got.velocities)
+    energy = got.diagnostics.energy_change
+    assert set(got.created) == {{"e", "ion", "minus"}}
+    after = xp.to_numpy(got.velocities)
+    kept = ~xp.to_numpy(got.removed)
+
+    def kinetic(mass, w, v):
+        return 0.5 * mass * np.sum(w * np.sum(v**2, axis=1))
+
+    expected = kinetic(M_E, weight * kept, after) - kinetic(M_E, weight, start)
+    for name, batches in got.created.items():
+        for batch in batches:
+            rows = xp.to_numpy(batch.parents)
+            assert rows.size and np.all(alive[rows])
+            np.testing.assert_array_equal(xp.to_numpy(batch.positions), where[rows])
+            w, v = xp.to_numpy(batch.weights), xp.to_numpy(batch.velocities)
+            factor = {boost} if name != "minus" else 1.0
+            np.testing.assert_allclose(w, weight[rows] / factor)
+            assert v.shape == (rows.size, 3)
+            assert np.all(np.diff(rows) > 0)
+            expected += kinetic(M_E if name == "e" else M_HE, w, v)
+    scale = kinetic(M_E, weight, start)
+    assert abs(energy - expected) < 1e-12 * scale, (energy, expected)
+    assert sum(len(b) for b in got.created.values()) == (5 if {boost} > 1.0 else 3)
+print("PRODUCTS_OK")
+"""
+    result = run_in_fake_cupy_subprocess(
+        code, env={"CUNUMPY_BACKEND": "cupy"}, timeout=600
+    )
+    assert "PRODUCTS_OK" in result.stdout
+
+
 def test_counters_construct_and_set_from_host_values() -> None:
     diagnostics = MCCDiagnostics(
         candidates=3,
