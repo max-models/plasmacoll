@@ -145,12 +145,12 @@ def read_mccc(path: str | PathLike[str]) -> ProtonExcitation:
 
 @method(
     equations={
-        "same_speed_after": r"\sigma_p(E) = \sigma_e(E_e), \qquad E_e = \Delta E + \frac{m_e}{m_p}\,(E - \Delta E)",
+        "same_speed_after": r"\sigma_p(E) = \sigma_e(E_e), \qquad E_e = E_e^\mathrm{th} + \frac{m_e}{m_p}\,(E - E_e^\mathrm{th})",
         "threshold": r"E_\mathrm{th} = \Delta E\,\Big(1 + \frac{m_p}{m_{\mathrm{H}_2}}\Big)",
     },
     assumptions=(
         r"an estimate, used without the files of the MCCC database: the summed cross section is within 15 % of the calculation from 50 keV to 1 MeV, 1.6 times too large at 20 keV and 1.8 times at 10 keV",
-        r"$\sigma_e$ the fits of Janev et al. for 10 singlet states of H$_2$(X, v = 0), $\Delta E$ their thresholds; the state J has no fit",
+        r"$\sigma_e$ the fits of Janev et al. for 10 singlet states of H$_2$(X, v = 0), $E_e^\mathrm{th}$ their thresholds; $\Delta E$ the vertical excitation energy, which is also the energy lost; the state J has no fit",
         r"241 logarithmic energies from the threshold to `max_energy`, the last value beyond",
     ),
     references=(

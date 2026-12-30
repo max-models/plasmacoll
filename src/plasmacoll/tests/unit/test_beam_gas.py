@@ -98,6 +98,30 @@ def test_the_capture_follows_the_table_where_the_fit_ends() -> None:
     assert 1.0 < below / above < 1.6
 
 
+def test_no_electron_is_freed_below_its_binding_energy() -> None:
+    """The lab energy is 3/2 of that in the centre of mass for H on H2."""
+    sigma = {r.name: r.cross_section for r in hydrogen_beam_on_h2().reactions}
+    for name, binding in (
+        ("-->+:H2", 0.754 + 13.6), ("0->+:H2", 13.6), ("0:ionization:H2", 15.43),
+    ):  # fmt: skip
+        assert float(sigma[name](1.49 * binding)) == 0.0
+        assert float(sigma[name](1.6 * binding)) > 0.0
+
+
+@pytest.mark.parametrize("energy", [3.0e3, 1.0e5, 2.5e5, 5.0e5, 9.0e5])
+def test_every_reaction_of_deuterium_is_that_of_hydrogen_at_its_speed(energy) -> None:
+    """The energies are hydrogen's: both sides of the switch and of 400 keV/amu."""
+    ratio = 2.01410177812 / 1.00782503207
+    deuterium = {r.name: r.cross_section for r in hydrogen_beam_on_h2("D").reactions}
+    for reaction in hydrogen_beam_on_h2("H").reactions:
+        expected = float(reaction.cross_section(energy))
+        # the steep capture: linear interpolation costs a few percent
+        rel = 0.05 if reaction.name == "+->0:H2" else 0.02
+        assert float(deuterium[reaction.name](energy * ratio)) == pytest.approx(
+            expected, rel=rel
+        )
+
+
 def test_the_ionization_by_atoms_joins_the_proton_shape() -> None:
     ionization = {r.name: r.cross_section for r in hydrogen_beam_on_h2().reactions}
     atoms, protons = ionization["0:ionization:H2"], ionization["+:ionization:H2"]

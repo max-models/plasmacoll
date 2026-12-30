@@ -56,7 +56,7 @@ from plasmacoll.charge_states import (
 )
 from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS
 from plasmacoll.cross_sections import CrossSection
-from plasmacoll.janev import JANEV_FITS
+from plasmacoll.janev import H_MINUS_BINDING_ENERGY, JANEV_FITS
 from plasmacoll.process import CollisionProcess
 from plasmacoll.redbook import REDBOOK_H2
 from plasmacoll.secondaries import RUDD_H2
@@ -73,8 +73,12 @@ CAPTURE_SWITCH = 1.3e5
 #: Width ``w`` in eV of the ejected electrons' energy distribution in H2: the
 #: binding energy (15.43 eV), the scale of Rudd's spectrum.
 H2_SHARING_ENERGY = 15.43
+#: The energies in eV that free the electron of H(1s) and of H2.
+H_BINDING, H2_BINDING = 13.6, 15.43
 #: The masses in kg of the hydrogen and deuterium atoms (CODATA 2018).
 _ATOM_MASS = {"H": 1.00782503207 * ATOMIC_MASS, "D": 2.01410177812 * ATOMIC_MASS}
+#: The lab energy of a hydrogen projectile on H2 per energy in the centre of mass.
+LAB_FACTOR = 1.5
 
 
 @dataclass(frozen=True)
@@ -264,7 +268,7 @@ class BeamGasReactions:
     },
     assumptions=(
         r"H$^-$ stripping from Janev eq. (159); H$^+$ capture from eqs. (144), (145), above 130 keV/amu, where the two cross, from Barnett's table A-28",
-        r"stripping of H from Barnett's table E-6, double stripping of H$^-$ from F-10, ionization by H from D-4, all with 30 % accuracy; below the first point of a table its power law goes on",
+        r"stripping of H from Barnett's table E-6, double stripping of H$^-$ from F-10, ionization by H from D-4, all with 30 % accuracy; below the first point of a table its power law goes on, to zero below the lab energy $\tfrac32 I$ that frees the electrons ($I$ = 14.35, 13.6 and 15.43 eV)",
         r"a placeholder, labelled as such: the gas ionization by H$^-$",
         r"the three states share one table (their masses differ by electrons); 241 logarithmic energies from 1 eV to 2 MeV, the last value beyond",
     ),
@@ -342,10 +346,12 @@ def hydrogen_beam_on_h2(
             lambda e: np.array([model.total(float(x)) for x in e]), energy, label=label
         )
 
-    def barnett(key: str) -> CrossSection:
+    def barnett(key: str, binding: float) -> CrossSection:
         table = REDBOOK_H2[key]
-        return CrossSection.from_function(
-            lambda e: table(e, _ATOM_MASS[isotope]), energy, label=table.reaction + flag
+        return tabulated(
+            lambda e: table(e, _ATOM_MASS["H"]),
+            binding * LAB_FACTOR,
+            table.reaction + flag,
         )
 
     capture_table = REDBOOK_H2["capture"]
@@ -358,15 +364,16 @@ def hydrogen_beam_on_h2(
         return np.where(above, capture_table(e, _ATOM_MASS["H"]), fitted)
 
     def ionized_by_atoms(e: np.ndarray) -> np.ndarray:
-        """Barnett's table, and Rudd's shape above its last point."""
-        last = atom_table.points[-1][0] * _ATOM_MASS[isotope] / ATOMIC_MASS
-        model = RUDD_H2.with_projectile(masses["0"])
-        scale = float(atom_table(last, _ATOM_MASS[isotope])) / model.total(last)
+        """Barnett's table, and Rudd's shape above its last point (hydrogen energies)."""
+        mass = _ATOM_MASS["H"]
+        last = atom_table.points[-1][0] * mass / ATOMIC_MASS
+        model = RUDD_H2.with_projectile(mass)
+        scale = float(atom_table(last, mass)) / model.total(last)
         tail = np.array([model.total(float(x)) if x > last else 0.0 for x in e])
-        return np.where(e > last, scale * tail, atom_table(e, _ATOM_MASS[isotope]))
+        return np.where(e > last, scale * tail, atom_table(e, mass))
 
-    by_atoms = CrossSection.from_function(
-        ionized_by_atoms, energy, label=atom_table.reaction + flag
+    by_atoms = tabulated(
+        ionized_by_atoms, H2_BINDING * LAB_FACTOR, atom_table.reaction + flag
     )
     return BeamGasReactions(
         [
@@ -379,11 +386,11 @@ def hydrogen_beam_on_h2(
             ),
             BeamGasReaction("+", None, target, rudd("+"), "Rudd et al. (1992)" + flag),
             BeamGasReaction(
-                "-", "+", target, barnett("double_stripping"),
+                "-", "+", target, barnett("double_stripping", H_MINUS_BINDING_ENERGY + H_BINDING),
                 REDBOOK_H2["double_stripping"].source + "; a power law outside" + flag,
             ),
             BeamGasReaction(
-                "0", "+", target, barnett("stripping"),
+                "0", "+", target, barnett("stripping", H_BINDING),
                 REDBOOK_H2["stripping"].source + "; a power law outside" + flag,
             ),
             BeamGasReaction(
