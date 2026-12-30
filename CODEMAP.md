@@ -43,6 +43,8 @@ src/plasmacoll/
   caesium.py             Cs / Cs+ in H2, e + Cs ionization on an electron background
   charge_states.py       charge-state fractions of a fast H-/H/H+ beam, stripping processes
   beam_gas.py            beam-line reactions of H/D beams on H2 (hydrogen_beam_on_h2)
+  redbook.py             Barnett's tables (ORNL-6086/V1) for H beams on H2 (REDBOOK_H2)
+  proton_excitation.py   H+ + H2 -> H2*: reader of MCCC files, estimate from electron data
   secondaries.py         Rudd's secondary-electron spectrum of fast-ion ionization and its sampling (RUDD_H2)
   fusion.py              Bosch-Hale fusion cross sections and reactivities
   decay.py               cluster-ion breakup in flight (electrospray): Decay, IonicLiquid
@@ -88,7 +90,7 @@ Cross-section data: the package ships no tabulated data files. LXCat sets are do
 the user (LXCat forbids redistribution) and read with `read_lxcat` (LXCat text format:
 blocks `ELASTIC`, `EFFECTIVE`, `EXCITATION`, `IONIZATION`, `ATTACHMENT`, and the Phelps ion
 blocks `ISOTROPIC`, `BACKSCAT`); plain two-column text tables (energy eV, sigma m^2) go
-through `CrossSection.from_table`. Everything else is an analytic fit in code. The only data
+through `CrossSection.from_table`. `redbook.py` holds four tables of a public report; everything else is an analytic fit in code. The only data
 file in the repo is the test reference `src/plasmacoll/tests/unit/data/lokib_reference.json`.
 
 ## Main objects
@@ -197,7 +199,7 @@ sets (`argon`, `janev`, `hydrogen_elastic`, `hydrogen_beam_on_h2`), `surfaces`, 
   `kernels/coulomb_collide_*`, `kernels/coulomb_pair.cuh`.
 - Neutral-neutral collisions (DSMC), VHS/VSS transport coefficients -> `dsmc.py` and
   `kernels/dsmc_*`, `kernels/dsmc_pair.cuh`.
-- Beam charge states, stripping -> `charge_states.py`, `beam_gas.py`.
+- Beam charge states, stripping -> `charge_states.py`, `beam_gas.py`, `redbook.py`.
 - Surface yields used by picnic -> `surfaces.py`.
 - Unit parsing ("10 Td", "300 K") -> `units.py` (`to_unit`, `parse_quantity`,
   `unit_field`, `convert_units`).

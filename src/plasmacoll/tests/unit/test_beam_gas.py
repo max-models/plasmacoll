@@ -68,18 +68,43 @@ def test_the_detachment_maximum_is_where_the_report_says() -> None:
 def test_the_reactions_and_their_sources() -> None:
     reactions = hydrogen_beam_on_h2()
     assert reactions.targets == ("H2",)
-    assert set(reactions.placeholders) == {
-        "-->+:H2", "0->+:H2", "-:ionization:H2", "0:ionization:H2",
-    }  # fmt: skip
+    assert reactions.placeholders == ("-:ionization:H2",)
     sigma = reactions.transitions(1.0e5).cross_sections["H2"]
     assert sigma[("-", "0")] == pytest.approx(
         float(JANEV_FITS["hminus_h2_detachment"](1.0e5)), rel=1e-3
     )
-    assert sigma[("-", "+")] == pytest.approx(sigma[("-", "0")] * 5.0e-22 / 1.2e-20)
+    # Barnett (1990), pages F-10 and E-6, at 1e5 eV/amu
+    assert sigma[("-", "+")] == pytest.approx(2.84e-17 * CM2, rel=0.01)
+    assert sigma[("0", "+")] == pytest.approx(1.10e-16 * CM2, rel=0.01)
     # Rudd's proton ionization of H2 peaks at about 2e-16 cm^2 near 50-70 keV
     ionization = reactions.ionization(6.0e4)["H2"]
     assert ionization["+"] == pytest.approx(2.0e-16 * CM2, rel=0.1)
-    assert ionization["0"] == pytest.approx(ionization["+"], rel=1e-3)
+    assert ionization["-"] == pytest.approx(ionization["+"], rel=1e-3)
+    # by atoms less: page D-4 between 40 and 70 keV/amu
+    assert ionization["0"] == pytest.approx(1.29e-16 * CM2, rel=0.02)
+
+
+def test_the_capture_follows_the_table_where_the_fit_ends() -> None:
+    reactions = hydrogen_beam_on_h2()
+    capture = {r.name: r.cross_section for r in reactions.reactions}["+->0:H2"]
+    fit = JANEV_FITS["proton_h2_charge_exchange"]
+    assert float(capture(1.0e4)) == pytest.approx(float(fit(1.0e4)), rel=0.01)
+    # Barnett (1990), page A-28, at 1e6 eV/amu; the fit is 4 times larger there
+    one_mev = 1.0e6 * 1.00782503207
+    assert float(capture(one_mev)) == pytest.approx(4.14e-22 * CM2, rel=0.02)
+    assert float(fit(one_mev)) > 3.0 * float(capture(one_mev))
+    # no jump at the switch: 10 % is the accuracy of the table
+    below, above = float(capture(1.25e5)), float(capture(1.37e5))
+    assert 1.0 < below / above < 1.6
+
+
+def test_the_ionization_by_atoms_joins_the_proton_shape() -> None:
+    ionization = {r.name: r.cross_section for r in hydrogen_beam_on_h2().reactions}
+    atoms, protons = ionization["0:ionization:H2"], ionization["+:ionization:H2"]
+    last = 4.0e5 * 1.00782503207
+    assert float(atoms(last)) == pytest.approx(4.99e-17 * CM2, rel=0.01)
+    ratio = float(atoms(last)) / float(protons(last))
+    assert float(atoms(1.5e6)) / float(protons(1.5e6)) == pytest.approx(ratio, rel=0.02)
 
 
 def test_deuterium_takes_the_hydrogen_data_at_the_same_speed() -> None:

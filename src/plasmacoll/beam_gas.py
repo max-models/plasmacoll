@@ -21,18 +21,19 @@ same data. A gas profile along the beam is a
 reaction               cross section                                       status
 =====================  ==================================================  ===============
 H- -> H                Janev, Reiter and Samm (2003), eq. (159)            data
-H+ -> H (H2+ left)     Janev, Reiter and Samm (2003), eqs. (144), (145)    data to 200 keV
+H- -> H+               Barnett (1990), p. F-10                             data
+H -> H+                Barnett (1990), p. E-6                              data
+H+ -> H (H2+ left)     Janev et al., eqs. (144), (145); above 130 keV/amu  data
+                       Barnett (1990), p. A-28
 H+ + H2 -> H2+ + e     Rudd et al. (1992)                                  data
-H- -> H+               0.042 times H- -> H                                 placeholder
-H -> H+                0.31 times H- -> H                                  placeholder
-H, H- + H2 -> H2+ + e  Rudd's proton cross section at the same speed       placeholder
+H + H2 -> H2+ + e      Barnett (1990), p. D-4; above 400 keV/amu Rudd's    data to 400 keV
+                       proton cross section, scaled to join it
+H- + H2 -> H2+ + e     Rudd's proton cross section at the same speed       placeholder
 =====================  ==================================================  ===============
 
-The placeholders' ratios are those of the round 1 MeV D- numbers of
-carafe's illustrative neutralizer (freeofcharge's ``GAS_NEUTRALIZER``);
-they give the right order of magnitude, not data, and every reaction says
-whether it is one (`BeamGasReaction.placeholder`). The capture fit is
-fitted to about 200 keV; above, its power-law tail is kept, an extrapolation.
+Barnett's tables are in `plasmacoll.redbook`. Every reaction says where its
+cross section comes from (`BeamGasReaction.source`) and whether it is a
+stand-in (`BeamGasReaction.placeholder`).
 A deuterium beam takes the hydrogen data at the same speed (half the energy),
 as BBCNI (Hurlbatt et al., Plasma Phys. Control. Fusion 61, 105012, 2019) does
 for D- with the H- data; the reactions' sources say so.
@@ -57,19 +58,18 @@ from plasmacoll.constants import ATOMIC_MASS, ELECTRON_MASS
 from plasmacoll.cross_sections import CrossSection
 from plasmacoll.janev import JANEV_FITS
 from plasmacoll.process import CollisionProcess
+from plasmacoll.redbook import REDBOOK_H2
 from plasmacoll.secondaries import RUDD_H2
 
 __all__ = [
-    "PLACEHOLDER_RATIOS",
     "BeamGasReaction",
     "BeamGasReactions",
     "hydrogen_beam_on_h2",
 ]
 
-#: Placeholder cross sections as fractions of H- -> H on H2: double stripping
-#: and the stripping of the neutrals (the ratios of 5.0e-22 and 3.7e-21 to
-#: 1.2e-20 m^2, carafe's illustrative 1 MeV D- values).
-PLACEHOLDER_RATIOS = {("-", "+"): 5.0e-22 / 1.2e-20, ("0", "+"): 3.7e-21 / 1.2e-20}
+#: The energy in eV/amu above which the capture is Barnett's and not Janev's,
+#: whose fit ends near 200 keV: the two cross there.
+CAPTURE_SWITCH = 1.3e5
 #: Width ``w`` in eV of the ejected electrons' energy distribution in H2: the
 #: binding energy (15.43 eV), the scale of Rudd's spectrum.
 H2_SHARING_ENERGY = 15.43
@@ -256,34 +256,27 @@ class BeamGasReactions:
         return processes
 
 
-def _scaled(sigma: CrossSection, factor: float, label: str) -> CrossSection:
-    """``sigma`` times ``factor``, with a new label."""
-    return CrossSection(
-        energy=sigma.energy,
-        sigma=sigma.sigma * factor,
-        threshold=sigma.threshold,
-        label=label,
-    )
-
-
 @method(
     equations={
         "same_speed": r"\sigma_\mathrm{D}(E) = \sigma_\mathrm{H}\Big(E\,\frac{m_\mathrm{H}}{m_\mathrm{D}}\Big), \qquad E_\mathrm{th,D} = E_\mathrm{th,H}\,\frac{m_\mathrm{D}}{m_\mathrm{H}}",
-        "placeholders": r"\sigma_{-\to+} = 0.042\,\sigma_{-\to0}, \qquad \sigma_{0\to+} = 0.31\,\sigma_{-\to0}",
-        "ionization": r"\sigma_\mathrm{iz}^{X}(E) = \sigma_\mathrm{Rudd}(T), \qquad T = \frac{m_e}{m_X}\,E \quad \text{for every state } X",
+        "ionization_by_protons": r"\sigma_\mathrm{iz}^{+}(E) = \sigma_\mathrm{Rudd}(T), \qquad T = \frac{m_e}{m_{\mathrm{H}^+}}\,E, \qquad \sigma_\mathrm{iz}^{-} = \sigma_\mathrm{Rudd}\ \text{at the same speed}",
+        "ionization_by_atoms": r"\sigma_\mathrm{iz}^{0}(\epsilon) = \sigma_\mathrm{D4}(\epsilon) \ (\epsilon \le \epsilon_1), \qquad \sigma_\mathrm{iz}^{0}(\epsilon) = \sigma_\mathrm{D4}(\epsilon_1)\,\frac{\sigma_\mathrm{Rudd}(\epsilon)}{\sigma_\mathrm{Rudd}(\epsilon_1)} \ (\epsilon > \epsilon_1), \qquad \epsilon_1 = 400\ \mathrm{keV/amu}",
     },
     assumptions=(
-        r"H$^-$ stripping from Janev eq. (159); H$^+$ capture from eqs. (144), (145), fitted to about 200 keV, the fit's tail kept above (an extrapolation)",
-        r"placeholders, labelled as such: double stripping, the stripping of the neutrals (ratios of round 1 MeV D$^-$ numbers) and the gas ionization by H and H$^-$",
+        r"H$^-$ stripping from Janev eq. (159); H$^+$ capture from eqs. (144), (145), above 130 keV/amu, where the two cross, from Barnett's table A-28",
+        r"stripping of H from Barnett's table E-6, double stripping of H$^-$ from F-10, ionization by H from D-4, all with 30 % accuracy; below the first point of a table its power law goes on",
+        r"a placeholder, labelled as such: the gas ionization by H$^-$",
         r"the three states share one table (their masses differ by electrons); 241 logarithmic energies from 1 eV to 2 MeV, the last value beyond",
     ),
     references=(
         "Janev, Reiter and Samm, Jül-4105 (2003), eqs. (144), (145), (159)",
+        "[Barnett (ed.), Atomic Data for Fusion, Vol. 1, ORNL-6086/V1 (1990)](https://www.osti.gov/biblio/6570226)",
         "[Rudd, Kim, Madison and Gay, Rev. Mod. Phys. 64, 441 (1992)](https://doi.org/10.1103/RevModPhys.64.441)",
         "Hurlbatt et al., Plasma Phys. Control. Fusion 61, 105012 (2019)",
     ),
     components=(
         "plasmacoll.janev.HydrogenFit",
+        "plasmacoll.redbook.RedbookTable.__call__",
         "plasmacoll.secondaries.RuddIonization",
     ),
 )
@@ -295,7 +288,7 @@ def hydrogen_beam_on_h2(
 ) -> BeamGasReactions:
     """Return the reactions of a hydrogen or deuterium beam with H2 (or D2) gas.
 
-    See the module docstring for the sources and the placeholders.
+    See the module docstring for the sources and the placeholder.
 
     Args:
         isotope: ``"H"`` or ``"D"``; a deuterium beam takes the hydrogen data at
@@ -349,24 +342,57 @@ def hydrogen_beam_on_h2(
             lambda e: np.array([model.total(float(x)) for x in e]), energy, label=label
         )
 
-    placeholder = "placeholder: {ratio:.3g} times H- -> H"
-    reactions = [
-        BeamGasReaction("-", "0", target, stripping, detachment.label + flag),
-        BeamGasReaction(
-            "+", "0", target,
-            tabulated(capture, capture.threshold, capture.label + flag),
-            capture.label + "; above 200 keV the fit's tail, extrapolated" + flag,
-        ),
-        BeamGasReaction("+", None, target, rudd("+"), "Rudd et al. (1992)" + flag),
-    ]  # fmt: skip
-    for pair, ratio in PLACEHOLDER_RATIOS.items():
-        label = placeholder.format(ratio=ratio)
-        reactions.append(
-            BeamGasReaction(
-                *pair, target, _scaled(stripping, ratio, label), label, True
-            )
+    def barnett(key: str) -> CrossSection:
+        table = REDBOOK_H2[key]
+        return CrossSection.from_function(
+            lambda e: table(e, _ATOM_MASS[isotope]), energy, label=table.reaction + flag
         )
-    for state in ("-", "0"):
-        label = "placeholder: Rudd's proton ionization at the same speed"
-        reactions.append(BeamGasReaction(state, None, target, rudd(state), label, True))
-    return BeamGasReactions(reactions)
+
+    capture_table = REDBOOK_H2["capture"]
+    atom_table = REDBOOK_H2["ionization_by_h"]
+
+    def captured(e: np.ndarray) -> np.ndarray:
+        """Janev's fit, and Barnett's table above the switch (hydrogen energies)."""
+        above = e * ATOMIC_MASS / _ATOM_MASS["H"] > CAPTURE_SWITCH
+        fitted = np.asarray(xp.to_numpy(capture(e)))
+        return np.where(above, capture_table(e, _ATOM_MASS["H"]), fitted)
+
+    def ionized_by_atoms(e: np.ndarray) -> np.ndarray:
+        """Barnett's table, and Rudd's shape above its last point."""
+        last = atom_table.points[-1][0] * _ATOM_MASS[isotope] / ATOMIC_MASS
+        model = RUDD_H2.with_projectile(masses["0"])
+        scale = float(atom_table(last, _ATOM_MASS[isotope])) / model.total(last)
+        tail = np.array([model.total(float(x)) if x > last else 0.0 for x in e])
+        return np.where(e > last, scale * tail, atom_table(e, _ATOM_MASS[isotope]))
+
+    by_atoms = CrossSection.from_function(
+        ionized_by_atoms, energy, label=atom_table.reaction + flag
+    )
+    return BeamGasReactions(
+        [
+            BeamGasReaction("-", "0", target, stripping, detachment.label + flag),
+            BeamGasReaction(
+                "+", "0", target,
+                tabulated(captured, capture.threshold, capture.label + flag),
+                f"{capture.label}; above {CAPTURE_SWITCH:g} eV/amu "
+                + capture_table.source + flag,
+            ),
+            BeamGasReaction("+", None, target, rudd("+"), "Rudd et al. (1992)" + flag),
+            BeamGasReaction(
+                "-", "+", target, barnett("double_stripping"),
+                REDBOOK_H2["double_stripping"].source + "; a power law outside" + flag,
+            ),
+            BeamGasReaction(
+                "0", "+", target, barnett("stripping"),
+                REDBOOK_H2["stripping"].source + "; a power law outside" + flag,
+            ),
+            BeamGasReaction(
+                "-", None, target, rudd("-"),
+                "placeholder: Rudd's proton ionization at the same speed", True,
+            ),
+            BeamGasReaction(
+                "0", None, target, by_atoms,
+                atom_table.source + "; a power law below, Rudd's shape for protons above" + flag,
+            ),
+        ]
+    )  # fmt: skip
