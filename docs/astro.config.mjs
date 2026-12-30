@@ -22,6 +22,8 @@ export default defineDocs({
 			'plasmacoll.boltzmann': 'Two-term Boltzmann solver',
 			'plasmacoll.charge_states': 'Charge states',
 			'plasmacoll.beam_gas': 'Beam in gas',
+			'plasmacoll.redbook': 'Redbook tables',
+			'plasmacoll.proton_excitation': 'Excitation by protons',
 			'plasmacoll.charge_exchange': 'Proton-hydrogen charge exchange',
 			'plasmacoll.janev': 'Hydrogen molecule and H⁻',
 			'plasmacoll.atomic_hydrogen': 'Hydrogen atoms',

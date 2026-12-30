@@ -310,16 +310,17 @@ Each transition becomes a process `"<from>-><to>:<target>"` of the species of it
 state on the background named like the target (or as given in `backgrounds`), with the constant
 cross section looked up in the lab frame. Its collision frequency $n\sigma g$ equals the
 fractions' $n\sigma v$ where the beam is much faster than the target particles. The cross
-sections are inputs: the beam stripping data of hydrogen and deuterium (the ORNL "Redbook",
-IAEA/ALADDIN) are not shipped.
+sections are inputs; those of hydrogen and deuterium on H₂ come with the next section.
 
 ### A beam in the gas of its beam line
 
 `hydrogen_beam_on_h2()` collects the reactions of a hydrogen (or, at the same speed, deuterium)
 beam with H₂ against the projectile's energy: the H⁻ stripping and the H⁺ capture from Janev,
 Reiter and Samm (2003, eqs. (159) and (144)–(145)), the ionization of the gas by protons from
-Rudd's model, and labelled placeholders for the rest (double stripping, the stripping of the
-neutrals, the ionization by H and H⁻). `reactions.placeholders` lists them. The ionization of the
+Rudd's model, and the capture above 130 keV/amu, the double stripping, the stripping of the
+neutrals and the ionization by H from the recommended tables of the ORNL "Redbook" (Barnett, 1990,
+`plasmacoll.redbook`). Only the ionization by H⁻ is a labelled placeholder, listed in
+`reactions.placeholders`. The ionization of the
 gas, the source of the backstreaming ions of an accelerator, is the `beam_ionization` kind: the
 projectile keeps its velocity, the slow ion and electron are new markers.
 
@@ -336,6 +337,26 @@ processes = reactions.processes(
 ```
 
 The gas along the beam is a `NeutralBackground` with a `DensityProfile` along the beam axis.
+
+### Excitation by protons
+
+`proton_h2_excitation` gives the excitation of the singlet states of H₂ by protons, each with its
+energy loss, for example for a stopping power:
+
+```python
+from plasmacoll.proton_excitation import proton_h2_excitation
+
+states = proton_h2_excitation()  # an estimate from the electron data
+sum(s.energy_loss * s.cross_section(1.0e5) for s in states)  # eV m^2 at 100 keV
+states = proton_h2_excitation("mccc")  # the calculated cross sections, from a folder
+```
+
+The calculation is that of Plowman et al. (2026). Its numbers may not be redistributed: download the
+11 files of `proton`, `H2`, `X, v = 0`, "sum over v_f" from the [MCCC database](https://mccc-db.org)
+and cite the paper and the database. The estimate takes the electron cross sections at the proton's
+speed after the collision: within 15 % in the sum from 50 keV to 1 MeV, but 1.8 times too large at
+10 keV. Do not use either as an `excitation` process of the Monte Carlo collisions, which would
+scatter a fast proton isotropically.
 
 ## Out of scope
 
