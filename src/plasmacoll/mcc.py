@@ -508,7 +508,8 @@ def _max_squared_speed(velocities: Array) -> float:
         result = np.zeros(1)
         kernel(*rows, stride, result)
         return float(result[0])
-    return float(xp.max(_squared_speeds(*(velocities[:, axis] for axis in range(3)))))
+    squares: Any = _squared_speeds(*(velocities[:, axis] for axis in range(3)))
+    return float(xp.max(squares))
 
 
 def _joined(arrays: Sequence[Array]) -> Array:
