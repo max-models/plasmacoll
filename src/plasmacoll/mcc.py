@@ -491,6 +491,12 @@ def _component_rows(velocities: Array) -> tuple[list[Array], int, bool]:
     return [lib.ascontiguousarray(rows[axis]) for axis in range(3)], 1, True
 
 
+@xp.kernels.fuse
+def _squared_speeds(vx: Array, vy: Array, vz: Array) -> Array:
+    """Return ``v^2`` of every marker, in one kernel on the device."""
+    return vx * vx + vy * vy + vz * vz
+
+
 def _max_squared_speed(velocities: Array) -> float:
     """Return the largest squared speed, by a compiled kernel on the host."""
     if velocities.shape[0] == 0:
@@ -502,7 +508,13 @@ def _max_squared_speed(velocities: Array) -> float:
         result = np.zeros(1)
         kernel(*rows, stride, result)
         return float(result[0])
-    return float(xp.max(xp.sum(velocities**2, axis=1)))
+    squares: Any = _squared_speeds(*(velocities[:, axis] for axis in range(3)))
+    return float(xp.max(squares))
+
+
+def _joined(arrays: Sequence[Array]) -> Array:
+    """Return the ``arrays`` one after the other; a single one as it is."""
+    return arrays[0] if len(arrays) == 1 else xp.concatenate(arrays)
 
 
 def _isotropic_directions(rng: Any, num: int) -> Array:
@@ -1851,6 +1863,11 @@ class MonteCarloCollisions:
             "recombined": self._recombined,
         }
         parents, rows = events[0], events[2]
+        # on the device one gather for all events, of which the batches are views:
+        # every launch costs, however few the events
+        shared = xp.is_gpu(parents) and parents.shape[0] > 0
+        event_positions = positions[parents] if shared else None
+        event_weights = weights[parents] if shared else None
         # the events are sorted by their process, the forced ones after all others
         recorded = np.array([record.recorded for record in plan.records])
         sizes = np.concatenate([counts[:num] * recorded, forced * recorded])
@@ -1868,10 +1885,18 @@ class MonteCarloCollisions:
                     markers=markers, record=record,
                 ) -> NewMarkers:  # fmt: skip
                     """The markers with velocity ``slot`` of the events of the batch."""
-                    weight = weights[markers]
+                    weight = (
+                        weights[markers]
+                        if event_weights is None
+                        else event_weights[batch]
+                    )
                     if factor != record.boost:
                         weight = weight * (factor / record.boost)
                     velocities = rows[3 * slot : 3 * slot + 3, batch].T
+                    if event_positions is not None:
+                        return NewMarkers(
+                            event_positions[batch], velocities, weight, of
+                        )
                     return NewMarkers(
                         positions[markers],
                         xp.array(velocities, dtype=float, order="C", copy=True),
@@ -1918,7 +1943,9 @@ class MonteCarloCollisions:
         self._apply_events(
             plan, positions, weights, counts, events, removed, created, consumed
         )
-        diagnostics.energy_change = energy_change + self._products_energy(created)
+        if not xp.is_gpu(weights):  # the device's kernel counts the products too
+            energy_change += self._products_energy(created)
+        diagnostics.energy_change = energy_change
 
     def _local_gas(
         self, plan: _KernelPlan, positions: Array, candidates: Array
@@ -1978,13 +2005,16 @@ class MonteCarloCollisions:
         stratum = float(self._host_rng.random()) if self._stratified else -1.0
         # collisions per process, null collisions, bound violations, recorded events,
         # forced events per process
-        counts = lib.zeros(2 * num_processes + 3, dtype=np.int64)
-        weight_sums = lib.zeros(num_processes)
+        num_counts = 2 * num_processes + 3
+        # one block of 8-byte numbers: one launch to clear it, one transfer to read it
+        block = lib.zeros(num_counts + num_processes + 1)
+        counts = block[:num_counts].view(np.int64)
+        weight_sums = block[num_counts:-1]
+        energy = block[-1:]
         recorded_any = any(record.recorded for record in plan.records)
         room = num if recorded_any else 0
         parents, codes = (lib.empty(room, dtype=np.int64) for _ in range(2))
         products = lib.empty((9, room))
-        energy = lib.zeros(1)
         arguments = [
             *(*rows, stride),
             lib.ascontiguousarray(weights, dtype=float),
@@ -2000,7 +2030,7 @@ class MonteCarloCollisions:
                 if alive is None
                 else xp.asarray(alive, dtype=bool).view(xp.int8)
             )
-            kernel(*arguments, alive_bytes, n_threads=num)
+            kernel(*arguments, alive_bytes, plan.device_product_mass(), n_threads=num)
             if deferred:
                 host_counts = (
                     xp.to_numpy(counts).astype(np.int64, copy=False)
@@ -2011,11 +2041,9 @@ class MonteCarloCollisions:
                 host_energy = None
             else:
                 # everything the host needs in one transfer (a readback waits for the device)
-                packed = xp.to_numpy(
-                    xp.concatenate([counts.astype(xp.float64), weight_sums, energy])
-                )
-                host_counts = packed[: 2 * num_processes + 3].astype(np.int64)
-                host_weight_sums = packed[host_counts.size : -1]
+                packed = xp.to_numpy(block)
+                host_counts = packed[:num_counts].view(np.int64)
+                host_weight_sums = packed[num_counts:-1]
                 host_energy = float(packed[-1])
         else:
             kernel(*arguments)
@@ -2036,7 +2064,12 @@ class MonteCarloCollisions:
                     if on_device
                     else np.argsort(codes[:made], kind="stable")
                 )
-                events = (events[0][order], events[1][order], events[2][:, order])
+                # the codes on the device are read no more: `_apply_events` has the counts
+                events = (
+                    events[0][order],
+                    events[1] if on_device else events[1][order],
+                    events[2][:, order],
+                )
             if deferred and on_device:
                 self._apply_events(
                     plan,
@@ -2049,10 +2082,6 @@ class MonteCarloCollisions:
                     consumed,
                 )
         if deferred and on_device:
-            if created:
-                total_energy = energy[0] + self._products_energy(created)
-            else:
-                total_energy = energy[0] + 0.0
 
             def warn(violations: int, species: str = species) -> None:
                 self._warn_bound(species, violations, stacklevel=3)
@@ -2061,7 +2090,7 @@ class MonteCarloCollisions:
                 [record.name for record in plan.records],
                 counts,
                 weight_sums,
-                total_energy,
+                energy[0],
                 warn,
             )
             return
@@ -2408,9 +2437,9 @@ class MonteCarloCollisions:
                 untracked.setdefault(product, []).extend(batches)
                 continue
             species[product].add(
-                positions=xp.concatenate([batch.positions for batch in batches]),
-                velocities=xp.concatenate([batch.velocities for batch in batches]),
-                weights=xp.concatenate([batch.weights for batch in batches]),
+                positions=_joined([batch.positions for batch in batches]),
+                velocities=_joined([batch.velocities for batch in batches]),
+                weights=_joined([batch.weights for batch in batches]),
             )
             if scores is not None:
                 scores.births[product] = parents[product]
@@ -2632,6 +2661,10 @@ class _KernelPlan:
     records: tuple[_EventRecord, ...]
     arguments: tuple[Any, ...]
     backgrounds: tuple[str, ...]
+    #: the mass (kg) that the products of each process move with, per velocity of an event
+    #: and per physical particle of the incident marker, shape ``(P, 3)``
+    product_mass: np.ndarray
+    _device_product_mass: Array | None = None
     _device_arguments: tuple[Any, ...] | None = None
     _host_arguments: tuple[Any, ...] | None = None
 
@@ -2645,6 +2678,12 @@ class _KernelPlan:
         """Whether the recorded events may be of more than one kind."""
         recorded = [record for record in self.records if record.recorded]
         return len(recorded) > 1 or any(record.boost > 1.0 for record in recorded)
+
+    def device_product_mass(self) -> Array:
+        """`product_mass` on the device, copied once."""
+        if self._device_product_mass is None:
+            self._device_product_mass = xp.asarray(self.product_mass)
+        return self._device_product_mass
 
     def device_arguments(self) -> tuple[Any, ...]:
         """The per-process arrays on the device, copied once (tables stay there)."""
@@ -2792,4 +2831,8 @@ class _KernelPlan:
             module.concatenate(energies),
             module.concatenate(sigmas),
         )
-        return cls(tuple(records), arguments, tuple(backgrounds))
+        moving = np.zeros((len(records), 3))
+        for row, record in zip(moving, records, strict=True):
+            for product, slot, factor, _ in record.products:
+                row[slot] += collisions._masses[product] * (factor / record.boost)
+        return cls(tuple(records), arguments, tuple(backgrounds), moving)

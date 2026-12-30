@@ -27,6 +27,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
+- Monte Carlo collisions on the GPU take fewer launches per step: the kernel counts the energy of
+  the products (the CUDA version of `mcc_collide` takes their mass as a last argument), and the
+  positions and weights of all events are gathered at once. The events are the same.
 - `import plasmacoll` loads its modules on first use.
 - The implicit steps of the Landau collisions run in a compiled kernel (`landau_step`), one cell
   after the other with its arrays in the cache: 1.7 to 7 times faster on four threads. The solution is the same.

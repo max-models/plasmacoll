@@ -10,6 +10,9 @@
 //    counts[num_processes + 2] (their order is not that of the candidates), and
 //    `energy_change[0]` is summed per block;
 //  * the weight sums per process are summed per block in shared memory as well;
+//  * `product_mass_at` (num_processes, 3): the mass that the products of a process move with at
+//    the three velocities of an event, per unit weight of the marker; their kinetic energy
+//    is added to `energy_change` (the caller of the CPU version sums the products it makes);
 //  * `counts`, `weight_sums` and `energy_change` must be zeroed before the launch.
 // The candidates are distinct markers, so the velocity writes do not race.
 // A template over the element type Real of the velocity rows (float or double, the
@@ -89,7 +92,8 @@ void mcc_collide(
     Array1D<long long> event_process,
     Array2D<double> event_velocity,
     Array1D<double> energy_change,
-    Array1D<signed char> alive
+    Array1D<signed char> alive,
+    Array2D<double> product_mass_at
 ) {
     const long long num_processes = kind.shape[0];
     // the counts but that of the events, which is not summed per block
@@ -179,6 +183,11 @@ void mcc_collide(
                     mcc_store(event_velocity, 0, slot, w);
                     mcc_store(event_velocity, 3, slot, event.first);
                     mcc_store(event_velocity, 6, slot, event.second);
+                    // a velocity without a product is not defined for every process
+                    const Vector3 made[3] = {w, event.first, event.second};
+                    for (int k = 0; k < 3; ++k)
+                        if (product_mass_at(p, k) != 0.0)
+                            change += 0.5 * product_mass_at(p, k) * weights(i) * square(made[k]);
                 }
                 if (forced) {
                     atomicAdd(&block_counts[num_processes + 3 + p], 1ull);
@@ -186,7 +195,7 @@ void mcc_collide(
                     atomicAdd(&block_counts[p], 1ull);
                     cunumpy_atomic_add(&block_weights[p], weights(i));
                     const double after = removes(p) ? 0.0 : square(event.incident);
-                    change = 0.5 * mass * weights(i) * (after - square(v));
+                    change += 0.5 * mass * weights(i) * (after - square(v));
                     if (!removes(p)) {
                         vx_all(at) = (Real)event.incident.x;
                         vy_all(at) = (Real)event.incident.y;
