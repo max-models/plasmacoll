@@ -27,6 +27,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
+- Monte Carlo collisions on the GPU draw their candidates in the kernel, one thread per marker, and wait
+  for the device once per step instead of twice. The bound comes from the largest speed of the last step;
+  a faster marker is always a candidate, so the rates do not depend on it. Seeded GPU runs change.
+  Backgrounds with a profile and `sampling="stratified"` still take a list of candidates.
 - Monte Carlo collisions on the GPU take fewer launches per step: the kernel counts the energy of
   the products (the CUDA version of `mcc_collide` takes their mass as a last argument), and the
   positions and weights of all events are gathered at once. The events are the same.

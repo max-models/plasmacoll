@@ -177,6 +177,11 @@ class ScoreRecord:
     births: dict[str, list[tuple[str, Array]]] = field(default_factory=dict)
 
 
+def _drawn(counts: np.ndarray, num_processes: int) -> int:
+    """Return the candidates of the kernel's ``counts``: null, real and forced collisions."""
+    return int(counts[: num_processes + 1].sum() + counts[num_processes + 3 :].sum())
+
+
 class MCCDiagnostics:
     """Collision counters for one species and one time step.
 
@@ -220,7 +225,8 @@ class MCCDiagnostics:
         energy_change: float = 0.0,
     ) -> None:
         """Initialize the counters (empty unless given)."""
-        self._candidates = int(candidates)
+        #: None until the device's counters are read, when the kernel draws the candidates
+        self._candidates: int | None = int(candidates)
         self._null_collisions = int(null_collisions)
         self._counts = {} if counts is None else counts
         self._weights = {} if weights is None else weights
@@ -257,6 +263,8 @@ class MCCDiagnostics:
             if int(host_counts[num + 3 + index])
         }
         self._null_collisions = int(host_counts[num])
+        if self._candidates is None:
+            self._candidates = _drawn(host_counts, num)
         violations = int(host_counts[num + 1])
         self._bound_violations = violations
         self._energy_change = host_energy
@@ -301,7 +309,9 @@ class MCCDiagnostics:
     @property
     def candidates(self) -> int:
         """Markers that drew a (real or null) collision."""
-        return self._candidates
+        if self._candidates is None:
+            self._resolve()
+        return self._candidates or 0
 
     @candidates.setter
     def candidates(self, value: int) -> None:
@@ -510,6 +520,17 @@ def _max_squared_speed(velocities: Array) -> float:
         return float(result[0])
     squares: Any = _squared_speeds(*(velocities[:, axis] for axis in range(3)))
     return float(xp.max(squares))
+
+
+def _event_room(num_markers: int, probability: float) -> int:
+    """Return the room for the events of a step whose candidates the kernel draws.
+
+    Ten standard deviations above their mean number, and beside that a sixteenth of the
+    markers, for those that are faster than in the last step.
+    """
+    mean = num_markers * probability
+    room = mean + 10.0 * np.sqrt(mean) + max(4096, num_markers // 16)
+    return min(num_markers, int(room))
 
 
 def _joined(arrays: Sequence[Array]) -> Array:
@@ -1107,6 +1128,9 @@ class MonteCarloCollisions:
         self._candidate_rng = np.random.default_rng(
             np.random.SeedSequence(entropy=seed, spawn_key=(int(rank), 1))
         )
+        # per species: the largest speed of its markers in the last step on the device,
+        # or the device array with the bits of its square, not read yet
+        self._last_speeds: dict[str, Any] = {}
         self._tabulate_bounds()
         self._warned_bound = False
         self._warned_probability = False
@@ -1937,6 +1961,7 @@ class MonteCarloCollisions:
             if record.boost > 1.0 and counts[index] + forced[index]:
                 diagnostics.forced[record.name] = int(forced[index])
         diagnostics.null_collisions = int(counts[num])
+        diagnostics.candidates = _drawn(counts, num)
         violations = int(counts[num + 1])
         diagnostics.bound_violations = violations
         self._warn_bound(species, violations, stacklevel=3)
@@ -1946,6 +1971,26 @@ class MonteCarloCollisions:
         if not xp.is_gpu(weights):  # the device's kernel counts the products too
             energy_change += self._products_energy(created)
         diagnostics.energy_change = energy_change
+
+    def _is_uniform(self, plan: _KernelPlan) -> bool:
+        """Whether the kernel can draw the candidates: no profiles, no stratified draw."""
+        gases = [self._backgrounds[name] for name in plan.backgrounds]
+        return not self._stratified and all(
+            gas.profile is None and gas.temperature_profile is None for gas in gases
+        )
+
+    def _speed_limit(self, species: str, velocities: Array) -> float:
+        """Return 1.05 times the largest speed (m/s) in the last step of ``species``.
+
+        It is measured in the first step. The kernel collides faster markers with the right
+        probability too, so an old limit costs work and changes no collision.
+        """
+        last = self._last_speeds.get(species)
+        if last is None:
+            square = _max_squared_speed(velocities)
+        else:
+            square = float(np.asarray(xp.to_numpy(last)).view(np.float64)[0])
+        return 1.05 * float(np.sqrt(square))
 
     def _local_gas(
         self, plan: _KernelPlan, positions: Array, candidates: Array
@@ -1978,7 +2023,7 @@ class MonteCarloCollisions:
         positions: Array,
         velocities: Array,
         weights: Array,
-        candidates: Array,
+        candidates: Array | None,
         nu_max: float,
         dt: float,
         removed: Array,
@@ -1987,18 +2032,28 @@ class MonteCarloCollisions:
         consumed: dict[str, list[NewMarkers]],
         alive: Array | None = None,
         deferred: bool = False,
+        speed_limit: float = -1.0,
     ) -> None:
         """Collide the ``candidates`` with the compiled kernel (see `kernel_plan`).
 
         On the device: one thread per candidate, dead ones skipped, and one readback
         (only the event counts when there are recorded events; with ``deferred`` the
-        counters, weights and energy change stay on the device).
+        counters, weights and energy change stay on the device). With ``candidates`` None
+        the kernel looks at every marker, and ``nu_max`` holds up to ``speed_limit``.
         """
         from plasmacoll.kernels.mcc_collide import kernel
 
         on_device = xp.is_gpu(velocities)
         lib: Any = xp if on_device else np
-        num, num_processes = int(candidates.shape[0]), plan.num_processes
+        num_processes = plan.num_processes
+        if candidates is None:
+            num = int(velocities.shape[0])
+            gas = (xp.ones((len(plan.backgrounds), 0)),) * 2
+            candidates = xp.zeros(0, dtype=np.int64)
+            most = _event_room(num, -float(np.expm1(-nu_max * dt)))
+        else:
+            num = most = int(candidates.shape[0])
+            gas = self._local_gas(plan, positions, candidates)
         rows, stride, copied = _component_rows(velocities)
         seed = draw_seed(self._host_rng)
         # the shift of the evenly spread process numbers (`_kronecker`); -1: independent
@@ -2007,19 +2062,20 @@ class MonteCarloCollisions:
         # forced events per process
         num_counts = 2 * num_processes + 3
         # one block of 8-byte numbers: one launch to clear it, one transfer to read it
-        block = lib.zeros(num_counts + num_processes + 1)
+        block = lib.zeros(num_counts + num_processes + 2)
         counts = block[:num_counts].view(np.int64)
-        weight_sums = block[num_counts:-1]
-        energy = block[-1:]
+        weight_sums = block[num_counts:-2]
+        energy = block[-2:-1]
+        largest_square = block[-1:].view(np.int64)
         recorded_any = any(record.recorded for record in plan.records)
-        room = num if recorded_any else 0
+        room = most if recorded_any else 0
         parents, codes = (lib.empty(room, dtype=np.int64) for _ in range(2))
         products = lib.empty((9, room))
         arguments = [
             *(*rows, stride),
             lib.ascontiguousarray(weights, dtype=float),
             lib.ascontiguousarray(candidates, dtype=np.int64),
-            *(seed, stratum, *self._local_gas(plan, positions, candidates)),
+            *(seed, stratum, *gas),
             *(float(nu_max), float(dt), float(self._masses[species])),
             *(plan.device_arguments() if on_device else plan.host_arguments()),
             *(counts, weight_sums, parents, codes, products, energy),
@@ -2030,21 +2086,21 @@ class MonteCarloCollisions:
                 if alive is None
                 else xp.asarray(alive, dtype=bool).view(xp.int8)
             )
-            kernel(*arguments, alive_bytes, plan.device_product_mass(), n_threads=num)
-            if deferred:
-                host_counts = (
-                    xp.to_numpy(counts).astype(np.int64, copy=False)
-                    if recorded_any
-                    else None
-                )
-                host_weight_sums = None
-                host_energy = None
-            else:
+            kernel(
+                *arguments,
+                *(alive_bytes, plan.device_product_mass(), speed_limit, largest_square),
+                n_threads=num,
+            )
+            host_counts = host_weight_sums = host_energy = None
+            if recorded_any or not deferred:
                 # everything the host needs in one transfer (a readback waits for the device)
                 packed = xp.to_numpy(block)
                 host_counts = packed[:num_counts].view(np.int64)
-                host_weight_sums = packed[num_counts:-1]
-                host_energy = float(packed[-1])
+                host_weight_sums = packed[num_counts:-2]
+                host_energy = float(packed[-2])
+                largest_square = packed[-1:].view(np.int64)
+            if speed_limit >= 0.0:
+                self._last_speeds[species] = largest_square
         else:
             kernel(*arguments)
             host_counts = counts
@@ -2055,7 +2111,8 @@ class MonteCarloCollisions:
                 velocities[:, axis] = row
         events: tuple[Array, Array, Array] = (parents, codes, products)
         if host_counts is not None:
-            made = int(host_counts[num_processes + 2])
+            # the counter goes on when the arrays are full
+            made = min(int(host_counts[num_processes + 2]), room)
             events = (parents[:made], codes[:made], products[:, :made])
             if made and (on_device or plan.mixes_events):
                 # by process, then by marker (the device appends them in any order)
@@ -2122,7 +2179,7 @@ class MonteCarloCollisions:
         },
         assumptions=(
             r"at most one collision per marker and step: a marker collides with the probability of at least one event in $\Delta t$, whatever $\nu_{\max}$, but never twice, so $\nu\Delta t \ll 1$; warns once when $P$ exceeds `max_collision_probability` (0.1)",
-            r"with a NumPy generator the gaps between candidates are geometric$(P)$, the same independent draw per marker at O(candidates); other generators draw one number per marker",
+            r"with a NumPy generator the gaps between candidates are geometric$(P)$, the same independent draw per marker at O(candidates); other generators, and the kernel on a GPU, draw one number per marker",
             r"each candidate draws one neutral velocity $\mathbf w$ per background and $R$ uniform in $[0, 1)$; the real frequencies use the density factor where the marker is. The neutral is drawn once per step, so in a warm gas the probability is the mean of $1 - e^{-\nu\Delta t}$ over the partners",
             r"candidates whose total frequency exceeds $\nu_{\max}(1 + 10^{-9})$ are counted in `bound_violations` and warned about once: they always collide, but they are candidates with $P$ only, so their rate is too low",
             r"a boosted process enters with $B\,\nu_k$: its events and the rate of its species are those of the boosted frequencies, right to first order in $\nu\Delta t$",
@@ -2199,8 +2256,22 @@ class MonteCarloCollisions:
                 f"got shape {tuple(velocities.shape)}"
             )
 
-        # Dead rows only raise the bound, which keeps it valid.
-        max_speed = float(np.sqrt(_max_squared_speed(velocities)))
+        on_device = xp.is_gpu(velocities) and not _fake_cupy()
+        plan = (
+            self.kernel_plan(species)
+            if self._use_kernel and (on_device or isinstance(velocities, np.ndarray))
+            else None
+        )
+        if on_device and plan is not None and plan.num_processes > _MAX_CUDA_PROCESSES:
+            plan = None
+        # on the device the kernel looks at every marker: with the speeds of the last step
+        # there is nothing to wait for before the launch
+        every_marker = on_device and plan is not None and self._is_uniform(plan)
+        if every_marker:
+            max_speed = self._speed_limit(species, velocities)
+        else:
+            # Dead rows only raise the bound, which keeps it valid.
+            max_speed = float(np.sqrt(_max_squared_speed(velocities)))
         # The fastest partner of each background: flow plus eight thermal speeds.
         max_relative_speeds = {
             name: max_speed
@@ -2209,7 +2280,7 @@ class MonteCarloCollisions:
             for name, background in self._backgrounds.items()
         }
         nu_max = self.frequency_bound(species, max_relative_speeds)
-        if nu_max <= 0.0:
+        if nu_max <= 0.0 and not every_marker:  # markers may be faster than the limit
             return MCCResult(velocities, removed, created, diagnostics)
         if any(process.name in self._score_names for process in processes):
             # room for the null collisions the scores are read from
@@ -2226,15 +2297,10 @@ class MonteCarloCollisions:
                 stacklevel=2,
             )
             self._warned_probability = True
-        on_device = xp.is_gpu(velocities) and not _fake_cupy()
-        plan = (
-            self.kernel_plan(species)
-            if self._use_kernel and (on_device or isinstance(velocities, np.ndarray))
-            else None
-        )
-        if on_device and plan is not None and plan.num_processes > _MAX_CUDA_PROCESSES:
-            plan = None
-        if plan is not None and on_device:
+        if every_marker:
+            candidates = None
+            diagnostics._candidates = None  # the kernel counts them
+        elif plan is not None and on_device:
             # No compaction of the candidates (it would wait for the device): they
             # come from the gaps of a host generator, dead ones are skipped by the
             # kernel, which reads ``alive``.
@@ -2243,10 +2309,10 @@ class MonteCarloCollisions:
         else:
             candidates = self._select_candidates(num_markers, probability, alive)
             candidates = xp.asarray(candidates)
-        num_candidates = int(candidates.shape[0])
-        diagnostics.candidates = num_candidates
-        if num_candidates == 0:
-            return MCCResult(velocities, removed, created, diagnostics)
+        if candidates is not None:
+            diagnostics.candidates = int(candidates.shape[0])
+            if diagnostics.candidates == 0:
+                return MCCResult(velocities, removed, created, diagnostics)
 
         if plan is not None and (
             on_device or isinstance(self._rng, np.random.Generator)
@@ -2266,6 +2332,7 @@ class MonteCarloCollisions:
                 consumed,
                 alive,
                 deferred,
+                max_speed if every_marker else -1.0,
             )
             return MCCResult(
                 velocities,
