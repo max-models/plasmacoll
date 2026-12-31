@@ -22,8 +22,8 @@ state, so that markers that change state one event at a time follow the
 fractions on average.
 
 The cross sections are inputs, as everywhere in plasmacoll: the beam stripping
-data of hydrogen and deuterium (e.g. the ORNL "Redbook", Barnett 1990, and
-IAEA/ALADDIN) are not reproduced here.
+data of hydrogen and deuterium on H2 are in `plasmacoll.beam_gas`; other gases
+are in the ORNL "Redbook" (Barnett 1990) and IAEA/ALADDIN.
 """
 
 from __future__ import annotations

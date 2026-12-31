@@ -18,6 +18,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   operations instead of overrunning the kernel's counters.
 
 ### Added
+- `plasmacoll.redbook`: Barnett's recommended cross sections (ORNL-6086/V1, 1990) of hydrogen beams
+  on H₂: capture, stripping, double stripping and ionization by H.
+- `plasmacoll.proton_excitation`: the excitation of H₂ by protons, read from files of the MCCC
+  database (`read_mccc`, `proton_h2_excitation`), or estimated from the electron cross sections.
 - `plasmacoll.atomic_hydrogen`: H(2s) and H(2p) on their own. Electron excitation from 1s
   (`subshell_excitation_fit`), ionization (`subshell_ionization_fit`) and the mixing 2s -> 2p by
   electrons (`electron_mixing_fit`) and protons (`proton_mixing_cross_section`). Eq. (8) of the
@@ -31,6 +35,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for the device once per step instead of twice. The bound comes from the largest speed of the last step;
   a faster marker is always a candidate, so the rates do not depend on it. Seeded GPU runs change.
   Backgrounds with a profile and `sampling="stratified"` still take a list of candidates.
+- `hydrogen_beam_on_h2` takes the double stripping, the stripping of H and the ionization by H from
+  Barnett's tables instead of placeholders, and the capture above 130 keV/amu, where the fit used
+  before is up to 4 times too large at 1 MeV. `PLACEHOLDER_RATIOS` is gone.
 - Monte Carlo collisions on the GPU take fewer launches per step: the kernel counts the energy of
   the products (the CUDA version of `mcc_collide` takes their mass as a last argument), and the
   positions and weights of all events are gathered at once. The events are the same.
