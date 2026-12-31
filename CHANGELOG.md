@@ -31,6 +31,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`RuddIonization.sample`) and it is emitted about the neutral's velocity.
 
 ### Changed
+- Monte Carlo collisions on the GPU draw their candidates in the kernel, one thread per marker, and wait
+  for the device once per step instead of twice. The bound comes from the largest speed of the last step;
+  a faster marker is always a candidate, so the rates do not depend on it. Seeded GPU runs change.
+  Backgrounds with a profile and `sampling="stratified"` still take a list of candidates.
 - `hydrogen_beam_on_h2` takes the double stripping, the stripping of H and the ionization by H from
   Barnett's tables instead of placeholders, and the capture above 130 keV/amu, where the fit used
   before is up to 4 times too large at 1 MeV. `PLACEHOLDER_RATIOS` is gone.

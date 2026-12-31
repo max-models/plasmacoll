@@ -280,6 +280,60 @@ print("PRODUCTS_OK")
     assert "PRODUCTS_OK" in result.stdout
 
 
+@pytest.mark.skipif(
+    emulation_compiler() is None, reason="no C++ compiler for emulation"
+)
+def test_an_old_speed_limit_changes_no_collision_on_the_device() -> None:
+    """The limit of the last step, too low or too high, and none: the same velocities."""
+    from cunumpy.kernel_testing import run_in_fake_cupy_subprocess
+
+    code = """
+import cunumpy as xp
+import numpy as np
+from cunumpy.kernel_testing import emulated_launches
+
+from plasmacoll import CollisionProcess, MonteCarloCollisions, NeutralBackground
+from plasmacoll.tests.unit._helpers import M_E, M_HE, constant
+import plasmacoll.mcc as mcc_module
+
+mcc_module._fake_cupy = lambda: False
+start = np.random.default_rng(4).standard_normal((800, 3)) * 3.0e6
+fastest = np.sqrt((start**2).sum(axis=1).max())
+reference = None
+for deferred in (False, True):
+    for speed in (None, 0.0, 0.3 * fastest, 5.0 * fastest):
+        mcc = MonteCarloCollisions(
+            species_masses={"e": M_E},
+            backgrounds=[NeutralBackground("gas", 1.0e20, 0.025, M_HE)],
+            processes={"e": [CollisionProcess("elastic", "gas", constant(1.0e-18))]},
+            seed=3,
+        )
+        if speed is not None:
+            mcc._last_speeds["e"] = np.array([speed**2]).view(np.int64)
+        with emulated_launches():
+            got = mcc.collide(
+                "e", xp.zeros((800, 1)), xp.asarray(start), xp.ones(800), 1.0e-9,
+                deferred=deferred,
+            )
+        velocities = xp.to_numpy(got.velocities)
+        reference = velocities if reference is None else reference
+        np.testing.assert_array_equal(velocities, reference)
+        seen = got.diagnostics
+        moved = int(np.any(velocities != start, axis=1).sum())
+        assert seen.real_collisions == moved > 100
+        assert seen.candidates == moved + seen.null_collisions <= 800
+        assert seen.bound_violations == 0
+        # the next step starts from the largest speed of this one, before the collisions
+        limit = mcc._speed_limit("e", None)
+        assert abs(limit / (1.05 * fastest) - 1.0) < 1e-12
+print("SPEED_LIMIT_OK")
+"""
+    result = run_in_fake_cupy_subprocess(
+        code, env={"CUNUMPY_BACKEND": "cupy"}, timeout=600
+    )
+    assert "SPEED_LIMIT_OK" in result.stdout
+
+
 def test_counters_construct_and_set_from_host_values() -> None:
     diagnostics = MCCDiagnostics(
         candidates=3,

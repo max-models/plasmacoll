@@ -70,8 +70,10 @@ class _Step:
             rows = list(flat)
         self.counts = np.zeros(2 * num + 3, dtype=np.int64)
         self.weight_sums, self.energy = np.zeros(num), np.zeros(1)
-        markers, codes = np.empty(size, dtype=np.int64), np.empty(size, dtype=np.int64)
-        velocities = np.empty((9, size))
+        self.largest_square = np.zeros(1, dtype=np.int64)
+        room = options.get("room", size)
+        markers, codes = np.empty(room, dtype=np.int64), np.empty(room, dtype=np.int64)
+        velocities = np.empty((9, room))
         arguments = (
             *rows, stride, weights, chosen, SEED, stratum, *gas, nu_max, dt, M_E,
             *plan.host_arguments(), self.counts, self.weight_sums, markers, codes, velocities,
@@ -84,6 +86,8 @@ class _Step:
                 *arguments,
                 alive.view(np.int8),
                 plan.product_mass,
+                options.get("speed_limit", -1.0),
+                self.largest_square,
                 n_threads=size,
             )
         else:
@@ -91,7 +95,7 @@ class _Step:
             assert host.kernel.get(name) is not None
             with xp.kernels.use_host_kernel_implementation(name):
                 MCC_COLLIDE(*arguments)
-        made = self.counts[num + 2]
+        made = min(self.counts[num + 2], room)
         if name != "cuda" and made:
             # the CUDA version counts the energy of the products as well
             squares = (velocities[:, :made].reshape(3, 3, made) ** 2).sum(axis=1)
@@ -333,6 +337,77 @@ def test_the_versions_agree(dtype, bound, profiled, stratum) -> None:
         assert reference.counts[4] > 0  # null collisions
     for step in steps.values():
         step.compare(reference, 1.0e-11)
+
+
+@pytest.mark.skipif("cuda" not in VERSIONS, reason="no C++ compiler")
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("quantile", [0.0, 0.5, 1.0])
+def test_the_speed_limit_changes_no_collision(dtype, quantile) -> None:
+    """The kernel that draws the candidates itself collides as if all markers were candidates.
+
+    So a limit from an earlier step, which none, half or all of the markers exceed, is exact.
+    """
+    mcc = _operator("vahedi_surendra", "opal")
+    plan = mcc.kernel_plan("e")
+    assert plan is not None
+    rng = np.random.default_rng(12)
+    num = 3000
+    start = (rng.standard_normal((3, num)) * 3.0e6).astype(dtype)
+    start[:, ::7] = 0.0
+    alive = rng.random(num) < 0.8
+    weights = rng.uniform(0.5, 1.5, num)
+    squares = np.sum(start.astype(float) ** 2, axis=0)
+    limit = np.sqrt(np.quantile(squares, quantile))
+    fastest = 8.0 * max(b.max_thermal_speed for b in mcc._backgrounds.values())
+    dt = 0.7 / mcc.frequency_bound("e", np.sqrt(squares.max()) + fastest)
+    everyone = np.arange(num)
+    expected = _Step(
+        plan, "numpy", start, weights, alive, everyone[alive], (UNIFORM_GAS,) * 2,
+        1.0e3 / dt, dt,
+    )  # fmt: skip
+    step = _Step(
+        plan, "cuda", start, weights, alive, everyone, (UNIFORM_GAS,) * 2,
+        mcc.frequency_bound("e", limit + fastest), dt, speed_limit=limit,
+    )  # fmt: skip
+    processes = plan.num_processes
+    assert expected.counts[:processes].min() > 0
+    # with a limit the null collisions are those of the candidates only
+    assert step.counts[processes] <= expected.counts[processes]
+    assert step.counts[processes + 1] == 0
+    step.counts[processes] = expected.counts[processes]
+    step.compare(expected, 1.0e-11)
+    largest = step.largest_square.view(np.float64)[0]
+    assert largest == pytest.approx(squares[alive].max(), rel=1.0e-15)
+
+
+@pytest.mark.skipif("cuda" not in VERSIONS, reason="no C++ compiler")
+def test_an_event_without_room_does_not_happen() -> None:
+    """It counts as a violation of the bound, and its marker keeps its velocity."""
+    mcc = _operator("vahedi_surendra", "opal")
+    plan = mcc.kernel_plan("e")
+    assert plan is not None
+    rng = np.random.default_rng(3)
+    num, room = 500, 5
+    start = rng.standard_normal((3, num)) * 1.0e7
+    everyone, alive = np.arange(num), np.ones(num, dtype=bool)
+    full, short = (
+        _Step(
+            plan, "cuda", start, np.ones(num), alive, everyone, (UNIFORM_GAS,) * 2,
+            0.0, 1.0 / mcc.frequency_bound("e", 3.0e7), speed_limit=0.0, room=size,
+        )
+        for size in (num, room)
+    )  # fmt: skip
+    events, lost = plan.num_processes + 2, full.markers.size - room
+    assert lost > 0
+    assert full.counts[events - 1] == 0 and short.counts[events - 1] == lost
+    assert short.counts[: events - 2].sum() == full.counts[: events - 2].sum() - lost
+    left = np.setdiff1d(full.markers, short.markers)
+    assert left.size == lost
+    np.testing.assert_array_equal(short.velocities[:, left], start[:, left])
+    others = np.setdiff1d(everyone, left)
+    np.testing.assert_array_equal(
+        short.velocities[:, others], full.velocities[:, others]
+    )
 
 
 def test_the_gaps_of_a_tiny_probability_do_not_overflow() -> None:

@@ -64,6 +64,11 @@ The bound must hold. If a candidate's real total frequency exceeds $\nu_{\max}$,
 always collides, but too few markers were candidates: the collision rate is underestimated. The operator counts such candidates in `MCCDiagnostics.bound_violations` and
 warns once.
 
+On the GPU, with uniform backgrounds, the compiled kernel looks at every marker itself. Its speed
+limit is 1.05 times the largest speed of the last step, so that nothing has to be read before the
+launch. A marker up to the limit is a candidate if $R < P$; a faster one, for which $\nu_{\max}$ is no
+bound, is always one. Both collide if $R < A$, so an old limit costs work and changes no collision.
+
 ## Density profiles and thinning
 
 A background with a profile has density $n_b\,f(\mathbf x)$. The bound uses the largest
